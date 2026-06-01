@@ -32,6 +32,7 @@ pipeline {
       steps {
         sh '''
           apt-get update -qq && apt-get install -y -qq protobuf-compiler
+          rustup component add rustfmt clippy
           cargo fmt --check
           cargo clippy --all-targets -- -D warnings
           cargo test
