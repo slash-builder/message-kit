@@ -1,0 +1,71 @@
+pipeline {
+  agent any
+
+  environment {
+    NEXUS_URL = 'https://nexus.softsurve.com'
+  }
+
+  stages {
+
+    stage('Pre-flight') {
+      steps {
+        script {
+          def msg = sh(script: 'git log -1 --pretty=%B', returnStdout: true).trim()
+          if (msg.contains('[skip ci]')) {
+            currentBuild.result = 'NOT_BUILT'
+            error('Commit contains [skip ci] — aborting.')
+          }
+        }
+      }
+    }
+
+    stage('Build & Test') {
+      agent { docker { image 'rust:slim'; reuseNode true } }
+      steps {
+        sh '''
+          apt-get update -qq && apt-get install -y -qq protobuf-compiler
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test
+          cargo build --release
+        '''
+      }
+    }
+
+    stage('Publish') {
+      when { buildingTag() }
+      agent { docker { image 'rust:slim'; reuseNode true } }
+      steps {
+        withCredentials([usernamePassword(
+          credentialsId: 'nexus-credentials',
+          usernameVariable: 'NEXUS_USER',
+          passwordVariable: 'NEXUS_PASS'
+        )]) {
+          sh '''
+            apt-get update -qq && apt-get install -y -qq protobuf-compiler
+            mkdir -p ~/.cargo
+            cat >> ~/.cargo/config.toml <<EOF
+[registries.lockamy]
+index = "${NEXUS_URL}/repository/cargo-hosted/"
+
+[registry]
+default = "lockamy"
+EOF
+            printf '[registries.lockamy]\ntoken = "%s:%s"\n' \
+              "${NEXUS_USER}" "${NEXUS_PASS}" >> ~/.cargo/credentials.toml
+            chmod 0600 ~/.cargo/credentials.toml
+
+            cargo publish --registry lockamy
+          '''
+        }
+      }
+    }
+
+  }
+
+  post {
+    success { echo 'message-kit pipeline succeeded' }
+    failure { echo 'Pipeline failed.' }
+    always  { cleanWs() }
+  }
+}
