@@ -1,13 +1,14 @@
 // Centralized, pinned Rust toolchain image — bump here to move every stage at once.
 // Build, test, and publish run inside this container so the Rust version stays
 // decoupled from the Jenkins agent host. Pinned to latest stable as of 2026-06.
-def RUST_IMAGE = 'rust:1.94-slim'
+def RUST_IMAGE = 'rust:1.94'
 
 pipeline {
   agent any
 
   environment {
-    NEXUS_URL = 'https://nexus.softsurve.com'
+    NEXUS_URL  = 'https://nexus.softsurve.com'
+    CARGO_HOME = "${WORKSPACE}/.cargo"
   }
 
   stages {
@@ -25,7 +26,9 @@ pipeline {
     }
 
     stage('Build & Test') {
-      agent { docker { image RUST_IMAGE; reuseNode true } }
+      // Runs as root: this kit apt-installs protobuf-compiler at build time.
+      // chown the workspace back to the Jenkins UID at the end so post→cleanWs() can delete it.
+      agent { docker { image RUST_IMAGE; args '-u root'; reuseNode true } }
       steps {
         sh '''
           apt-get update -qq && apt-get install -y -qq protobuf-compiler
@@ -35,11 +38,15 @@ pipeline {
           cargo build --release
         '''
       }
+      post {
+        always { sh 'chown -R "$(stat -c "%u:%g" "$WORKSPACE/.git")" "$WORKSPACE" 2>/dev/null || true' }
+      }
     }
 
     stage('Publish') {
       when { buildingTag() }
-      agent { docker { image RUST_IMAGE; reuseNode true } }
+      // Root for the protobuf-compiler apt-install; workspace ownership restored in post.
+      agent { docker { image RUST_IMAGE; args '-u root'; reuseNode true } }
       steps {
         withCredentials([usernamePassword(
           credentialsId: 'nexus-credentials',
@@ -48,8 +55,8 @@ pipeline {
         )]) {
           sh '''
             apt-get update -qq && apt-get install -y -qq protobuf-compiler
-            mkdir -p ~/.cargo
-            cat >> ~/.cargo/config.toml <<EOF
+            mkdir -p "$CARGO_HOME"
+            cat >> "$CARGO_HOME/config.toml" <<EOF
 [registries.lockamy]
 index = "${NEXUS_URL}/repository/cargo-hosted/"
 
@@ -57,12 +64,15 @@ index = "${NEXUS_URL}/repository/cargo-hosted/"
 default = "lockamy"
 EOF
             printf '[registries.lockamy]\ntoken = "%s:%s"\n' \
-              "${NEXUS_USER}" "${NEXUS_PASS}" >> ~/.cargo/credentials.toml
-            chmod 0600 ~/.cargo/credentials.toml
+              "${NEXUS_USER}" "${NEXUS_PASS}" >> "$CARGO_HOME/credentials.toml"
+            chmod 0600 "$CARGO_HOME/credentials.toml"
 
             cargo publish --registry lockamy
           '''
         }
+      }
+      post {
+        always { sh 'chown -R "$(stat -c "%u:%g" "$WORKSPACE/.git")" "$WORKSPACE" 2>/dev/null || true' }
       }
     }
 
