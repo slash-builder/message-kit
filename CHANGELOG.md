@@ -123,4 +123,4 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the handler API, and the lifecycle subsystem) are stubs. The protocol
   shape (Envelope + T/R/D + RError) is locked.
 
-[Unreleased]: https://github.com/clusterzer0/message-kit/commits/main
+[Unreleased]: https://github.com/slash-builder/message-kit/commits/main
