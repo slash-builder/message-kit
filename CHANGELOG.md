@@ -10,6 +10,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **A local-bus connection is now addressable from both ends.** Every
+  connection *accepted* on a registered `Endpoint`'s socket is allocated an
+  `EndpointId` and registered in the route table, exactly as a dialed one
+  already was — so a registered `Handler` can originate a `T*`, or the
+  protocol's canonical later-`D*` (`DPairResult` on tag 0), back to the
+  peer that connected to it. Previously the accept side had a `pending` map
+  but nothing named the connection, so a server could do exactly one thing:
+  return one terminal reply, inline, from `handle()`. Ruled by the
+  messaging-architect
+  (`dlockamy/vault: wiki/questions/message-kit-server-originate-to-peer.md`,
+  Option B).
+- `Router::disconnect(EndpointId) -> bool` — deliberately close a local-bus
+  connection, dialed or accepted, from either end. Idempotent; `false` for
+  an id that names no live connection.
+- `Origin::local`, `Origin::local_peer`, `Origin::peer()` — constructors and
+  accessor, so a downstream crate can build an `Origin` for its own
+  `Handler` unit tests now that the `Local` variant is `#[non_exhaustive]`.
 - `messages` module: a curated, hand-listed façade over the vendored
   `quickring.v1` payload types (`TPing`, `RPing`, `TVersion`, `TPair`,
   `DDeliver`, ...). Corrects a gap in the interface spec's original §4
@@ -36,6 +53,58 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Breaking (pre-1.0, unreleased):** `Origin::Local` gained a
+  `peer: Option<EndpointId>` field — the handler's addressable back-channel
+  to the sender. `Some(id)` for anything that arrived over a real local-bus
+  connection (either side of it); `None` for in-process dispatch, where
+  there is genuinely no connection and no sender identity to address back.
+  `Origin` stays `Copy + Eq`: an `EndpointId` is an **address**, not a
+  resource, which is what lets a handler keep it and use it long after
+  `handle()` returned — the lifetime the pairing flow actually needs.
+  `Origin::Remote` deliberately carries no peer: `EndpointId` is a strictly
+  process-local namespace and cannot name an off-box object.
+- **Breaking (pre-1.0, unreleased):** the `Origin::Local` *variant* is now
+  `#[non_exhaustive]` as well as the enum. Enum-level `#[non_exhaustive]`
+  (added earlier) protects against a new *variant*; it does nothing for a
+  new *field*, which is exactly what this release adds. Construct with
+  `Origin::local`/`Origin::local_peer`; match with `Origin::Local { uid, .. }`.
+  Future fields are now additive.
+- **Tag namespaces are per-connection *per direction*.** Both ends of a
+  connection allocate tags from their own counter starting at 1, so the
+  same integer names two unrelated exchanges at once. The receive paths
+  (local bus and `InboundSink::push`) now classify by direction *before*
+  consulting `pending`: only a terminal body (`R*`/`RError`) is a reply to
+  something this side originated, so only a terminal body is ever
+  correlated. A peer-originated `T*` is dispatched and answered normally
+  even if its tag equals one we have outstanding. Previously `pending` was
+  consulted first, so a peer's legitimate `T*` on a colliding tag was
+  logged as a grammar violation and dropped — the peer never received its
+  one terminal reply. Only reachable once both ends could originate, which
+  is why it is settled here. This also *strengthens* the earlier rule that
+  only a terminal body may resolve a pending tag: there is now no path by
+  which a non-terminal body can.
+- **The local-bus read loop no longer awaits `handle()`.** Each connection
+  gained a dispatch mailbox and task, the same shape the in-process path
+  got earlier. Without this, the newly-granted ability to originate from a
+  handler was unusable: a handler issuing a `T*` back over its own
+  connection blocked the very loop that had to read the `R*` — the
+  cross-context blocking call this protocol exists to reject. Ordering
+  stays per-sender FIFO, never stronger. No public signatures changed.
+- **`bus_conns` now evicts (F8).** A connection removes itself from the
+  route table when it ends — EOF, transport error, or `Router::disconnect`
+  — through the one connection loop both ends share, and `Endpoint::drop`
+  evicts its accepted connections synchronously. Previously the map was
+  insert-only: a dead dialed connection's entry persisted forever, leaking
+  over many dial/die cycles. Addressing a dead connection is now
+  `MessageError::NoRoute` rather than a live-looking handle whose every
+  send fails. `dial_local` deliberately still returns a bare `EndpointId`
+  rather than an RAII handle — an accepted connection has no caller to hold
+  one, so an RAII dial side would reintroduce the accept/dial asymmetry
+  this design exists to remove.
+- `RemoteTransport` providers must be able to have more than one
+  `InboundSink::push` in flight. `push` awaits the target handler, and that
+  handler may now originate — including a remote `T*` whose `R*` can only
+  arrive through a different `push` call. Documented on `push`.
 - **Breaking (pre-1.0, unreleased):** `Router::dial_local`'s signature
   changed from `dial_local(id: EndpointId, path) -> Result<(), _>` to
   `dial_local(path, handler: H) -> Result<EndpointId, MessageError>`.
@@ -70,9 +139,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   silently evicting the original pending entry (which previously failed
   the original, well-behaved caller).
 - Only a terminal body (`Kind::Response`/`Kind::Error`) can resolve a
-  pending request tag; a non-terminal body arriving on a pending tag is
-  logged and dropped as a grammar violation rather than incorrectly
-  completing the waiting call.
+  pending request tag, so a peer cannot answer a `TPing` with a `TPing`
+  and have the caller receive a request as its reply. *(Superseded in the
+  same Unreleased cycle by the per-direction tag-namespace rule above: a
+  non-terminal body on a pending tag is no longer dropped as a grammar
+  violation — it is a legitimate peer-originated message in the peer's own
+  tag namespace and is dispatched. The invariant this bullet protects is
+  unchanged and now holds by construction.)*
 
 ### Notes
 
