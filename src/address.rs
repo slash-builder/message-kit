@@ -28,13 +28,24 @@ impl fmt::Display for EndpointId {
 /// up front — which is what keeps the addressing scheme location
 /// transparent. message-kit does not validate topic grammar; that
 /// belongs to the fabric/hub.
+///
+/// `#[non_exhaustive]`: ruling from the messaging-architect's review
+/// (#pullrequestreview-5030586439 §1d). `EndpointId` is a strictly
+/// process-local namespace — an id this router doesn't recognize is a
+/// caller bug, not an off-box address, and never falls through to
+/// [`crate::transport::RemoteTransport`] (see
+/// [`crate::router::Router::messenger`]). When Hearth eventually needs
+/// *directed* off-box addressing it arrives as a **new** variant carrying
+/// a fabric-scoped name, not a reused process-local integer — marking
+/// this non-exhaustive now makes that additive rather than breaking.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Address {
     /// A specific registered endpoint: resolved, in order, against this
     /// router's own in-process registry, then its dialed local-bus
-    /// connections ([`crate::router::Router::dial_local`]), and finally —
-    /// if neither knows it — assumed reachable only through the
-    /// configured [`crate::transport::RemoteTransport`].
+    /// connections ([`crate::router::Router::dial_local`]). An id known to
+    /// neither always resolves to [`crate::error::MessageError::NoRoute`]
+    /// — it is never assumed to be off-box.
     Endpoint(EndpointId),
     /// A pub/sub-style topic name. message-kit keeps no local topic
     /// registry of its own; every `Topic` address routes through the

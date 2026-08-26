@@ -46,4 +46,16 @@ pub enum MessageError {
     /// producible here.
     #[error("endpoint not exposed to remote")]
     NotExposed,
+
+    /// The T/R/D grammar (interface spec §1) was violated on the *send*
+    /// side: [`crate::messenger::Messenger::deliver`] was handed a body
+    /// that doesn't classify as [`crate::envelope::Kind::Delivery`], or
+    /// [`crate::messenger::Messenger::request`] was handed a body that
+    /// doesn't classify as [`crate::envelope::Kind::Request`]. Added per
+    /// the messaging-architect's review
+    /// (#pullrequestreview-5030586439 §1e) — additive to this enum, the
+    /// architect's own call, made there. Rejected before anything reaches
+    /// a socket or the local dispatch mailbox.
+    #[error("grammar violation: {0}")]
+    GrammarViolation(&'static str),
 }

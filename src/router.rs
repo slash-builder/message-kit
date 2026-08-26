@@ -8,38 +8,80 @@
 //! `messenger`, `remote_inbound`) but — deliberately, per the handoff —
 //! leaves the local bus's connection-establishment mechanics to this
 //! build. The model chosen here, so a reviewer doesn't have to reverse
-//! it out of the code:
+//! it out of the code (revised per the messaging-architect's review
+//! #pullrequestreview-5030586439, §1a/§1b/§1d):
 //!
 //! - [`Router::register`] gives a [`Handler`] its own dedicated
 //!   `SOCK_SEQPACKET` listening socket (path exposed via
 //!   [`Endpoint::socket_path`]), bound under a per-`Router` runtime
-//!   directory. Connecting to that socket — from *any* local process,
-//!   including a raw client with no `Router` of its own — reaches that one
-//!   `Handler`, with `Origin::Local` resolved from `SO_PEERCRED`. This is
-//!   message-kit's realization of "a local AF_UNIX SOCK_SEQPACKET bus":
-//!   one addressable checkpoint per registered endpoint, gated only by
-//!   filesystem permissions plus the kernel-verified peer credential —
-//!   deliberately *not* gated by `expose_to_remote` (that gate is about
-//!   off-box reachability; an on-box peer is already vouched for).
+//!   directory (created lazily, on first `register`, so `Router::new`
+//!   stays infallible). Connecting to that socket — from *any* local
+//!   process, including a raw client with no `Router` of its own —
+//!   reaches that one `Handler`, with `Origin::Local` resolved from
+//!   `SO_PEERCRED`. This is message-kit's realization of "a local
+//!   `AF_UNIX SOCK_SEQPACKET` bus": one addressable checkpoint per
+//!   registered endpoint, gated only by filesystem permissions plus the
+//!   kernel-verified peer credential — deliberately *not* gated by
+//!   `expose_to_remote` (that gate is about off-box reachability; an
+//!   on-box peer is already vouched for). **§1a — affirmed, unchanged.**
 //! - [`Router::dial_local`] is the client-side complement: given another
-//!   process's endpoint id (shared out of band — this crate does not
-//!   specify or implement discovery) and its socket path, connects out and
-//!   registers the resulting connection so `Router::messenger` can address
-//!   it as `Address::Endpoint(id)` going forward. That connection is
-//!   deliberately outbound-only in this slice: a reply to a request we
-//!   sent is correlated by tag, but an unsolicited push from that same
-//!   peer back to us has no local handler to land on and is logged and
-//!   dropped (the symmetric fix is for that peer to also register an
-//!   endpoint and have *us* `dial_local` into it — two one-directional
-//!   connections, not one bidirectional one).
-//! - `Address::Endpoint(id)` not known to either the in-process registry
-//!   or a dialed connection is assumed off-box and routed through the
-//!   configured [`RemoteTransport`]; `Address::Topic(_)` always is.
+//!   process's socket path (shared out of band — this crate does not
+//!   specify or implement discovery) and a [`Handler`] for whatever that
+//!   peer might push back, connects out, **allocates and returns a fresh
+//!   [`EndpointId`] from this router's own counter** (never a
+//!   caller-supplied id — see below), and registers the resulting
+//!   connection so `Router::messenger(Address::Endpoint(id))` addresses
+//!   it going forward. The connection is **bidirectional**: the same
+//!   `SOCK_SEQPACKET` fd both carries our outbound requests/deliveries and
+//!   the peer's inbound requests/deliveries to the handler we supplied.
+//!   The accept side's and the dial side's connection handling are one
+//!   shared loop ([`run_bus_connection`], replacing the old
+//!   `serve_accepted`/`bus_read_loop` split), used by both directions of
+//!   both sides. **§1b — the two changes the review required:**
+//!   - *(i)* The old signature, `dial_local(id: EndpointId, path)`, let
+//!     the caller choose the peer's id — but `EndpointId` is allocated
+//!     from a **per-`Router`** counter, so two independent processes each
+//!     mint `EndpointId(1)` for their own first-registered endpoint.
+//!     Since [`Router::messenger`] checks this router's own `handlers`
+//!     map before its `bus_conns` map, a process dialing a peer with an
+//!     id that happened to collide with its *own* endpoint id would
+//!     silently be routed to itself — no error, wrong destination. Fixed
+//!     by never accepting a caller-supplied id at all.
+//!   - *(ii)* An outbound-only connection cannot carry the protocol's
+//!     canonical multi-step pattern (`TPairClaim` now, `DPairResult`
+//!     later on tag 0) back to the dialer — there was nowhere local for
+//!     that later `D*` to land. Fixed by making the connection
+//!     bidirectional and giving the dial side a handler, exactly as the
+//!     accept side already has one.
+//! - `Address::Endpoint(id)` not known to either this router's own
+//!   registry or a dialed connection is a **caller bug** (a stale or
+//!   typo'd id), never assumed off-box: it resolves to
+//!   [`crate::error::MessageError::NoRoute`]. `Address::Topic(_)` always
+//!   routes through the configured [`RemoteTransport`], because
+//!   message-kit keeps no local topic registry — a route-table fact, not
+//!   a property of the variant. **§1d — ruling, not a scoping choice**:
+//!   an opaque per-process integer can never meaningfully name an
+//!   off-box object, so falling through to the remote transport would
+//!   turn a local programming error into a silent off-box send.
 //!
 //! `expose_to_remote`/`hide_from_remote` gates [`InboundSink::push`]'s
 //! target dispatch — the one place an *off-box* peer can reach into this
 //! process's registered handlers. See that method's doc for exactly how
-//! `push` carries an address at all, since `Envelope` itself has none.
+//! `push` carries an address at all, since `Envelope` itself has none, and
+//! for the corrected `push` contract (§1c).
+//!
+//! ## The T/R/D grammar is enforced here, not just documented
+//!
+//! Per the messaging-architect's review (§1e), the router enforces the
+//! interface spec's §1 biconditional — `tag == 0 ⟺ Kind::Delivery` — on
+//! every path that crosses a trust boundary: the local mailbox dispatch,
+//! [`run_bus_connection`] (both directions of both accepted and dialed
+//! local-bus connections), and [`InboundSink::push`]. A grammar violation
+//! on a `tag != 0` frame gets exactly one `RError(MALFORMED_ENVELOPE)`
+//! back on the offending tag; on `tag == 0` it is logged and dropped —
+//! never a synthesized reply on tag 0. [`Messenger::deliver`] and
+//! [`Messenger::request`] additionally reject a mismatched body *before*
+//! it ever reaches a socket or the local mailbox (see `src/messenger.rs`).
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -47,7 +89,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use bytes::Bytes;
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio_seqpacket::{UnixSeqpacket, UnixSeqpacketListener};
 
 use crate::address::{Address, EndpointId};
@@ -62,10 +104,6 @@ use crate::transport::RemoteTransport;
 
 static NEXT_ROUTER_DIR: AtomicU64 = AtomicU64::new(0);
 
-/// A registered handler plus the liveness channel that flips when its
-/// `Endpoint` is dropped.
-type HandlerEntry = (Arc<dyn Handler>, watch::Receiver<bool>);
-
 /// The registry, capability gate, and local bus for one process.
 ///
 /// Cheap to clone (an `Arc` handle to shared state) — clone freely to share
@@ -74,6 +112,19 @@ type HandlerEntry = (Arc<dyn Handler>, watch::Receiver<bool>);
 pub struct Router {
     pub(crate) inner: Arc<RouterInner>,
 }
+
+/// A registered handler as seen by the router itself: the [`LocalConn`]
+/// used to reach it from an in-process [`Messenger`] (mailbox + its own
+/// pending map, §1f), and a direct handle to the [`Handler`] used by
+/// [`InboundSink::push`] for remote-originated dispatch. `push` calls the
+/// handler directly rather than through the mailbox: it already runs on
+/// whatever task the `RemoteTransport` provider drives it from, never on
+/// an in-process caller's own task, so it doesn't have the
+/// `Messenger::deliver`/`request` synchronous-cross-context problem §1f
+/// exists to fix — routing it through the mailbox too would only add a
+/// tag-namespace collision risk between locally-originated and
+/// remote-originated pending correlation for no benefit.
+type HandlerEntry = (LocalConn, Arc<dyn Handler>);
 
 pub(crate) struct RouterInner {
     next_id: AtomicU64,
@@ -84,16 +135,25 @@ pub(crate) struct RouterInner {
     remote_alive: watch::Sender<bool>,
     /// Pending `Messenger::request` calls routed through `RemoteTransport`,
     /// keyed by tag, resolved by `InboundSink::push` when the correlated
-    /// reply arrives.
+    /// reply arrives. Deliberately **not** shared with any local-dispatch
+    /// or bus-connection pending map (each of those has its own, below) —
+    /// `remote_tag_ctr` and a per-endpoint/per-connection counter both
+    /// start from 1 independently, so sharing one `HashMap<u32, _>` across
+    /// namespaces would let a local tag and a remote tag collide and
+    /// resolve each other's caller. Keeping the namespaces disjoint is
+    /// what actually makes tag correlation safe, not just convenient.
     pending: Mutex<HashMap<u32, oneshot::Sender<Body>>>,
     remote_tag_ctr: AtomicU32,
-    local_tag_ctr: AtomicU32,
     bus_dir: PathBuf,
 }
 
-/// A connection this router dialed out to another process's registered
-/// endpoint via [`Router::dial_local`]. Cloneable handle to shared state;
-/// the actual socket is read by one background task ([`bus_read_loop`]).
+/// A local-bus connection — either accepted via [`Router::register`]'s
+/// listener or dialed via [`Router::dial_local`]. The two are symmetric:
+/// both are read and served by [`run_bus_connection`], both carry a
+/// `pending` map for requests *this* side originated over the connection,
+/// and both carry a `Handler` for requests/deliveries the *peer*
+/// originates. Cloneable handle to shared state; the actual socket is
+/// owned by one [`run_bus_connection`] task.
 #[derive(Clone)]
 pub(crate) struct BusConn {
     pub(crate) conn: Arc<UnixSeqpacket>,
@@ -103,6 +163,30 @@ pub(crate) struct BusConn {
 }
 
 impl BusConn {
+    pub(crate) fn alloc_tag(&self) -> u32 {
+        alloc_tag(&self.tag_ctr)
+    }
+}
+
+/// A registered handler's local-dispatch mailbox — the in-process
+/// equivalent of a [`BusConn`], per the messaging-architect's review
+/// (§1f). `Messenger::deliver`/`request` enqueue onto `mailbox` rather
+/// than calling the handler inline on the caller's task; a dedicated
+/// dispatch task ([`local_dispatch_loop`]) drains it and runs the
+/// handler, resolving `pending` for a `T*` exactly as a real connection
+/// would. This is what makes the local path's ordering guarantee
+/// "per-sender FIFO" rather than "synchronous with the caller" — the same
+/// guarantee the bus and remote paths give, not a stronger one callers
+/// should rely on.
+#[derive(Clone)]
+pub(crate) struct LocalConn {
+    pub(crate) mailbox: mpsc::UnboundedSender<Envelope>,
+    pub(crate) pending: Arc<Mutex<HashMap<u32, oneshot::Sender<Body>>>>,
+    tag_ctr: Arc<AtomicU32>,
+    pub(crate) alive: watch::Receiver<bool>,
+}
+
+impl LocalConn {
     pub(crate) fn alloc_tag(&self) -> u32 {
         alloc_tag(&self.tag_ctr)
     }
@@ -128,18 +212,50 @@ pub(crate) fn missing_reply_error() -> Body {
     })
 }
 
+/// The terminal `RError` the router synthesizes for a tag/kind grammar
+/// violation on a `tag != 0` frame it received (messaging-architect
+/// review §1e). `RError` classifies as `Kind::Error`, which is itself
+/// only legal at `tag != 0` — never fabricated as a reply to a `tag == 0`
+/// frame, which is logged and dropped instead.
+pub(crate) fn malformed_envelope_error() -> Body {
+    Body::RError(RError {
+        code: ErrorCode::MalformedEnvelope as i32,
+        message: "tag/kind grammar violation: tag == 0 must be a Delivery, tag != 0 must not be"
+            .into(),
+        details: Vec::new(),
+    })
+}
+
+/// The terminal `RError` the router synthesizes for a `T*` aimed at an
+/// endpoint id that is either not exposed to remote or not registered at
+/// all — deliberately **one** code for both cases (messaging-architect
+/// review §1c(iii)), so an off-box peer can never use the specific code
+/// returned to enumerate which local endpoints exist versus which are
+/// merely hidden.
+///
+/// TODO(data-architect): swap `ErrorCode::Internal` for the proposed
+/// `ErrorCode::EndpointUnreachable` (value 14, next free slot in the
+/// 10–13 base-emit band) once ratified. The messaging-architect is
+/// carrying that vocabulary request — see review
+/// #pullrequestreview-5030586439 §1c(iii) / follow-up F7. Only this
+/// constant changes when it lands.
+pub(crate) fn endpoint_unreachable_error() -> Body {
+    Body::RError(RError {
+        code: ErrorCode::Internal as i32,
+        message: "endpoint not reachable".into(),
+        details: Vec::new(),
+    })
+}
+
 impl Router {
+    /// Infallible and does no I/O: the local-bus runtime directory's path
+    /// is computed here but not created until the first
+    /// [`Router::register`] call (messaging-architect review §1.9 / "no
+    /// panics on ordinary I/O"). `Default` is therefore always valid.
     pub fn new() -> Self {
         let n = NEXT_ROUTER_DIR.fetch_add(1, Ordering::Relaxed);
         let bus_dir =
             std::env::temp_dir().join(format!("message-kit-{}-{}", std::process::id(), n));
-        std::fs::create_dir_all(&bus_dir)
-            .unwrap_or_else(|e| panic!("message-kit: failed to create bus dir {bus_dir:?}: {e}"));
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&bus_dir, std::fs::Permissions::from_mode(0o700));
-        }
 
         let (remote_alive_tx, _) = watch::channel(true);
         Self {
@@ -152,61 +268,106 @@ impl Router {
                 remote_alive: remote_alive_tx,
                 pending: Mutex::new(HashMap::new()),
                 remote_tag_ctr: AtomicU32::new(1),
-                local_tag_ctr: AtomicU32::new(1),
                 bus_dir,
             }),
         }
     }
 
-    /// Register a [`Handler`], giving it its own local-bus socket. Returns
-    /// an [`Endpoint`] handle — dropping it unregisters the handler, stops
-    /// accepting new connections, shuts down every connection currently
-    /// accepted on its socket (so a live peer observes a real EOF rather
-    /// than silently hanging), and removes the socket file.
-    pub fn register<H: Handler + 'static>(&self, handler: H) -> Endpoint {
-        let id = EndpointId(self.inner.next_id.fetch_add(1, Ordering::Relaxed) + 1);
+    /// Register a [`Handler`], giving it its own local-bus socket and a
+    /// dedicated dispatch mailbox (messaging-architect review §1f).
+    /// Returns an [`Endpoint`] handle — dropping it unregisters the
+    /// handler, stops accepting new connections, shuts down every
+    /// connection currently accepted on its socket (so a live peer
+    /// observes a real EOF rather than silently hanging), and removes the
+    /// socket file.
+    ///
+    /// Fallible: the local-bus runtime directory is created (idempotently)
+    /// on demand here rather than in [`Router::new`], and binding the
+    /// listening socket can fail (e.g. an `AF_UNIX` path over ~108 bytes,
+    /// or a directory that isn't writable). Neither failure panics — a
+    /// base OS component cannot panic because a directory wasn't writable
+    /// (messaging-architect review, "no panics on ordinary I/O",
+    /// deliberately amending the interface spec's §3 at review time).
+    pub fn register<H: Handler + 'static>(&self, handler: H) -> Result<Endpoint, MessageError> {
+        std::fs::create_dir_all(&self.inner.bus_dir).map_err(MessageError::Io)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&self.inner.bus_dir, std::fs::Permissions::from_mode(0o700))
+                .map_err(MessageError::Io)?;
+        }
+
+        let id = self.inner.next_endpoint_id();
         let socket_path = self.inner.bus_dir.join(format!("{}.sock", id.0));
-        let listener = UnixSeqpacketListener::bind(&socket_path).unwrap_or_else(|e| {
-            panic!("message-kit: failed to bind local bus socket {socket_path:?}: {e}")
-        });
+        let listener = UnixSeqpacketListener::bind(&socket_path).map_err(MessageError::Io)?;
 
         let handler: Arc<dyn Handler> = Arc::new(handler);
         let (liveness, alive_rx) = Liveness::new();
+        let (mailbox_tx, mailbox_rx) = mpsc::unbounded_channel::<Envelope>();
+        let local_pending = Arc::new(Mutex::new(HashMap::new()));
+
+        let local_conn = LocalConn {
+            mailbox: mailbox_tx,
+            pending: Arc::clone(&local_pending),
+            tag_ctr: Arc::new(AtomicU32::new(1)),
+            alive: alive_rx,
+        };
         self.inner
             .handlers
             .lock()
             .expect("handlers lock")
-            .insert(id, (Arc::clone(&handler), alive_rx));
+            .insert(id, (local_conn, Arc::clone(&handler)));
+
+        let dispatch_task = tokio::spawn(local_dispatch_loop(
+            Arc::clone(&handler),
+            mailbox_rx,
+            local_pending,
+        ));
 
         let connections: ConnList = Arc::new(Mutex::new(Vec::new()));
-        let task = tokio::spawn(accept_loop(listener, handler, Arc::clone(&connections)));
+        let accept_task = tokio::spawn(accept_loop(listener, handler, Arc::clone(&connections)));
 
-        Endpoint {
+        Ok(Endpoint {
             id,
             socket_path,
             router: Arc::clone(&self.inner),
             liveness,
-            task: task.abort_handle(),
+            accept_task: accept_task.abort_handle(),
+            dispatch_task: dispatch_task.abort_handle(),
             connections,
-        }
+        })
     }
 
     /// Connect out, over the local bus, to another process's endpoint
-    /// registered as `id` at `path` (its
-    /// [`Endpoint::socket_path`]) — the client-side complement to
-    /// [`Router::register`]. Once connected, `router.messenger(Address::
-    /// Endpoint(id))` addresses it. Outbound-only (see the module doc).
-    pub async fn dial_local(
+    /// listening at `path` (its [`Endpoint::socket_path`], shared out of
+    /// band) — the client-side complement to [`Router::register`]. `path`
+    /// alone identifies the peer; its `EndpointId` in *its own* `Router`
+    /// is never meaningful here (see the module doc, §1b). Returns a
+    /// fresh [`EndpointId`], allocated from this router's own counter —
+    /// the same one [`Router::register`] uses — so the endpoint namespace
+    /// has no cross-process collisions by construction. Once connected,
+    /// `router.messenger(Address::Endpoint(id))` (`id` being the
+    /// **returned** id, not anything from the peer) addresses it.
+    ///
+    /// The connection is bidirectional: `handler` receives whatever the
+    /// peer sends us that isn't itself a reply to a request we made over
+    /// this connection (a fresh `T*`/`D*` from the peer) — the same shape
+    /// [`Router::register`]'s handler receives on the accept side. A
+    /// caller with nothing to serve over this connection passes a
+    /// [`Handler`] that always returns `None`; that is an honest three
+    /// lines, not a hole this API papers over with an `Option`.
+    pub async fn dial_local<H: Handler + 'static>(
         &self,
-        id: EndpointId,
         path: impl AsRef<Path>,
-    ) -> Result<(), MessageError> {
+        handler: H,
+    ) -> Result<EndpointId, MessageError> {
         let conn = UnixSeqpacket::connect(path.as_ref())
             .await
             .map_err(MessageError::Io)?;
         let conn = Arc::new(conn);
         let pending = Arc::new(Mutex::new(HashMap::new()));
         let (liveness, alive_rx) = Liveness::new();
+        let id = self.inner.next_endpoint_id();
 
         let bus = BusConn {
             conn: Arc::clone(&conn),
@@ -220,8 +381,9 @@ impl Router {
             .expect("bus_conns lock")
             .insert(id, bus);
 
-        tokio::spawn(bus_read_loop(conn, pending, liveness));
-        Ok(())
+        let handler: Arc<dyn Handler> = Arc::new(handler);
+        tokio::spawn(run_bus_connection(conn, handler, pending, liveness));
+        Ok(id)
     }
 
     /// Set the single off-box transport provider. A second call replaces
@@ -243,34 +405,42 @@ impl Router {
         self.inner.exposed.lock().expect("exposed lock").remove(&id);
     }
 
-    /// Resolve `addr` to a [`Messenger`]: this router's own registered
-    /// handler if `addr` names one, else a dialed local-bus connection if
-    /// one was established for it, else the configured
-    /// [`RemoteTransport`].
+    /// Resolve `addr` to a [`Messenger`].
+    ///
+    /// For `Address::Endpoint(id)`: this router's own registered handler
+    /// if `id` names one, else a dialed local-bus connection if one was
+    /// established for it, else [`MessageError::NoRoute`] — **never** a
+    /// fall-through to [`RemoteTransport`] (messaging-architect review
+    /// §1d; see the module doc). For `Address::Topic(_)`: always the
+    /// configured [`RemoteTransport`], since message-kit keeps no local
+    /// topic registry.
     pub fn messenger(&self, addr: Address) -> Messenger {
-        if let Address::Endpoint(id) = &addr {
-            if let Some((handler, alive)) = self
-                .inner
-                .handlers
-                .lock()
-                .expect("handlers lock")
-                .get(id)
-                .cloned()
-            {
-                return Messenger::local(Arc::clone(&self.inner), *id, handler, alive);
+        match &addr {
+            Address::Endpoint(id) => {
+                if let Some((local, _handler)) = self
+                    .inner
+                    .handlers
+                    .lock()
+                    .expect("handlers lock")
+                    .get(id)
+                    .cloned()
+                {
+                    return Messenger::local(local);
+                }
+                if let Some(bus) = self
+                    .inner
+                    .bus_conns
+                    .lock()
+                    .expect("bus_conns lock")
+                    .get(id)
+                    .cloned()
+                {
+                    return Messenger::bus(bus);
+                }
+                Messenger::no_route(id.to_string())
             }
-            if let Some(bus) = self
-                .inner
-                .bus_conns
-                .lock()
-                .expect("bus_conns lock")
-                .get(id)
-                .cloned()
-            {
-                return Messenger::bus(bus);
-            }
+            Address::Topic(_) => Messenger::remote(Arc::clone(&self.inner), addr),
         }
-        Messenger::remote(Arc::clone(&self.inner), addr)
     }
 
     /// The inbound half of the [`RemoteTransport`] seam — feed it
@@ -294,12 +464,22 @@ impl std::ops::Drop for RouterInner {
         // own socket file on its own drop, but nothing enforces that
         // ordering, and a panicked/aborted endpoint task could leave one
         // behind. Either way, this only fires once every clone of the
-        // `Router` handle is gone.
+        // `Router` handle is gone. Also a no-op if `register` was never
+        // called (the directory may not exist at all).
         let _ = std::fs::remove_dir_all(&self.bus_dir);
     }
 }
 
 impl RouterInner {
+    /// Allocate a fresh [`EndpointId`] from this router's single
+    /// process-local counter — the *only* place an `EndpointId` is
+    /// minted, shared by [`Router::register`] and [`Router::dial_local`]
+    /// so the namespace has no collisions by construction
+    /// (messaging-architect review §1b(i)).
+    fn next_endpoint_id(&self) -> EndpointId {
+        EndpointId(self.next_id.fetch_add(1, Ordering::Relaxed) + 1)
+    }
+
     pub(crate) fn remote_provider(&self) -> Option<Arc<dyn RemoteTransport>> {
         self.remote.read().expect("remote lock").clone()
     }
@@ -316,12 +496,23 @@ impl RouterInner {
         alloc_tag(&self.remote_tag_ctr)
     }
 
-    pub(crate) fn alloc_local_tag(&self) -> u32 {
-        alloc_tag(&self.local_tag_ctr)
-    }
-
-    pub(crate) fn register_pending(&self, tag: u32, tx: oneshot::Sender<Body>) {
-        self.pending.lock().expect("pending lock").insert(tag, tx);
+    /// Register a pending `Messenger::request` awaiting a reply from
+    /// `RemoteTransport`, atomically checking for a tag collision first.
+    /// Returns [`MessageError::TagInUse`] rather than silently evicting an
+    /// existing pending entry (messaging-architect review §1g) — the
+    /// counter wraps at `u32::MAX`, so with long-lived pending entries
+    /// this is reachable, not theoretical.
+    pub(crate) fn try_register_pending(
+        &self,
+        tag: u32,
+        tx: oneshot::Sender<Body>,
+    ) -> Result<(), MessageError> {
+        let mut pending = self.pending.lock().expect("pending lock");
+        if pending.contains_key(&tag) {
+            return Err(MessageError::TagInUse);
+        }
+        pending.insert(tag, tx);
+        Ok(())
     }
 
     pub(crate) fn take_pending(&self, tag: u32) -> Option<oneshot::Sender<Body>> {
@@ -335,15 +526,16 @@ impl RouterInner {
 type ConnList = Arc<Mutex<Vec<std::sync::Weak<UnixSeqpacket>>>>;
 
 /// An RAII handle to one registered [`Handler`]. Dropping it unregisters
-/// the handler, stops accepting new local-bus connections, shuts down
-/// every connection currently accepted on its socket, and removes the
-/// socket file.
+/// the handler, aborts its dispatch task and accept loop, stops accepting
+/// new local-bus connections, shuts down every connection currently
+/// accepted on its socket, and removes the socket file.
 pub struct Endpoint {
     id: EndpointId,
     socket_path: PathBuf,
     router: Arc<RouterInner>,
     liveness: Liveness,
-    task: tokio::task::AbortHandle,
+    accept_task: tokio::task::AbortHandle,
+    dispatch_task: tokio::task::AbortHandle,
     connections: ConnList,
 }
 
@@ -353,8 +545,8 @@ impl Endpoint {
     }
 
     /// The local-bus `SOCK_SEQPACKET` path this endpoint listens on.
-    /// Share this (and the `EndpointId`) out of band with another process
-    /// that needs to reach it via [`Router::dial_local`].
+    /// Share this out of band with another process that needs to reach it
+    /// via [`Router::dial_local`].
     pub fn socket_path(&self) -> &Path {
         &self.socket_path
     }
@@ -362,7 +554,8 @@ impl Endpoint {
 
 impl std::ops::Drop for Endpoint {
     fn drop(&mut self) {
-        self.task.abort();
+        self.accept_task.abort();
+        self.dispatch_task.abort();
         self.liveness.kill();
         self.router
             .handlers
@@ -403,64 +596,164 @@ impl InboundSink {
     /// reframes the same bytes; never re-encodes" implies for the
     /// envelope itself) — so it passes `target` alongside the frame here.
     ///
+    /// **Revised per messaging-architect review §1c.** `push` returns the
+    /// reply frame rather than sending it — the router is never allowed
+    /// to originate an off-box send for traffic it did not itself
+    /// request, and the provider already knows which session it received
+    /// the request on, which is exactly where the reply belongs:
+    ///
+    /// - `Ok(None)` — a `D*`, or a reply that resolved a pending request
+    ///   of ours; nothing to answer with.
+    /// - `Ok(Some(frame))` — the one terminal reply (`R*` or `RError`) to
+    ///   a `T*`; send it back down the session `frame` arrived on.
+    /// - `Err(_)` — a provider-level fault (undecodable frame, oversize)
+    ///   for the provider to log and count. **Note the asymmetry**: for a
+    ///   gated-out or unroutable `T*` (`tag != 0`) this returns
+    ///   `Ok(Some(_))` carrying a synthesized `RError` — "one T gets
+    ///   exactly one terminal reply" has no exception for "we decided not
+    ///   to talk to you". For a gated-out or unroutable `D*` (`tag == 0`)
+    ///   there is nothing to reply with, so `Err(NotExposed)` /
+    ///   `Err(NoRoute)` is the only signal available to the caller; that
+    ///   is the grammar, not an oversight.
+    ///
     /// Dispatch order:
-    /// 1. If `frame`'s tag correlates to an outstanding
-    ///    `Messenger::request` *this router* issued through the
-    ///    `RemoteTransport`, resolves that pending call — regardless of
-    ///    `target`, and regardless of whether the reply is an `R*` or an
-    ///    `RError` (both terminal). A reply to our own request isn't
-    ///    "addressed at an endpoint"; it continues a call we made.
-    /// 2. A `DSessionRevoked` push (arm 105) is intercepted rather than
+    /// 1. Reject a tag/kind grammar violation (§1e): `tag == 0` must be a
+    ///    `Delivery`, `tag != 0` must not be. A violation on `tag != 0`
+    ///    gets a synthesized `RError(MALFORMED_ENVELOPE)` back; on
+    ///    `tag == 0` it is logged and dropped.
+    /// 2. If `tag != 0` and a `Messenger::request` *this router* issued
+    ///    through `RemoteTransport` is still pending on that tag: only a
+    ///    **terminal** body (`is_terminal_reply()`) resolves it (§1c(ii))
+    ///    — a non-terminal body on a pending tag is itself a grammar
+    ///    violation from the peer and is logged and dropped, *not*
+    ///    silently treated as the reply.
+    /// 3. A terminal body (`R*`/`RError`) that didn't match anything
+    ///    pending is an orphaned reply — logged and dropped, never
+    ///    dispatched to a handler as if it were a fresh request.
+    /// 4. A `DSessionRevoked` push (arm 105) is intercepted rather than
     ///    forwarded: marks the remote transport dead and fires every
     ///    remote-target `Messenger`'s [`DeathNotification`].
-    /// 3. Otherwise this is a fresh, remote-originated `T*`/`D*` aimed at
+    /// 5. Otherwise this is a fresh, remote-originated `T*`/`D*` aimed at
     ///    `target`. **The capability gate**: if `target` hasn't been
-    ///    `expose_to_remote`'d, returns `MessageError::NotExposed`
-    ///    without ever touching the handler — no ambient authority. If
-    ///    exposed, dispatches to `target`'s handler with `Origin::Remote`;
-    ///    for a `T*` (tag != 0), encodes the handler's reply (or the
-    ///    router's own `RError` if the handler returned `None`) and sends
-    ///    it back out via the configured `RemoteTransport`.
-    pub async fn push(&self, target: EndpointId, frame: Bytes) -> Result<(), MessageError> {
+    ///    `expose_to_remote`'d, or isn't a registered endpoint at all,
+    ///    the two cases are indistinguishable on the wire (§1c(iii)) — an
+    ///    off-box peer must not be able to enumerate which local
+    ///    endpoints exist by telling "hidden" apart from "absent". If
+    ///    exposed and registered, dispatches to `target`'s handler with
+    ///    `Origin::Remote`.
+    pub async fn push(
+        &self,
+        target: EndpointId,
+        frame: Bytes,
+    ) -> Result<Option<Bytes>, MessageError> {
         let envelope = decode(&frame, MAX_ENVELOPE_BYTES)?;
         let Some(body) = envelope.body else {
             return Err(MessageError::Decode("empty envelope body".into()));
         };
+        let tag = envelope.tag;
 
-        if envelope.tag != 0 {
-            if let Some(tx) = self.inner.take_pending(envelope.tag) {
-                let _ = tx.send(body);
-                return Ok(());
+        if !body.kind().tag_is_valid(tag) {
+            tracing::warn!(
+                tag,
+                kind = ?body.kind(),
+                "message-kit: tag/kind grammar violation on remote inbound"
+            );
+            if tag != 0 {
+                let out = Envelope {
+                    tag,
+                    body: Some(malformed_envelope_error()),
+                };
+                return Ok(Some(encode(&out)?));
             }
+            return Ok(None);
+        }
+
+        if tag != 0 {
+            let matched_terminal = {
+                let pending = self.inner.pending.lock().expect("pending lock");
+                pending.get(&tag).map(|_| body.is_terminal_reply())
+            };
+            match matched_terminal {
+                Some(true) => {
+                    if let Some(tx) = self.inner.take_pending(tag) {
+                        let _ = tx.send(body);
+                    }
+                    return Ok(None);
+                }
+                Some(false) => {
+                    tracing::warn!(
+                        tag,
+                        "message-kit: non-terminal body on a pending remote tag; grammar \
+                         violation, dropped"
+                    );
+                    return Ok(None);
+                }
+                None => {}
+            }
+        }
+
+        if matches!(body.kind(), Kind::Response | Kind::Error) {
+            tracing::debug!(
+                tag,
+                "message-kit: terminal reply with no matching pending request; dropped"
+            );
+            return Ok(None);
         }
 
         if matches!(body, Body::DSessionRevoked(_)) {
             self.inner.mark_remote_dead();
-            return Ok(());
+            return Ok(None);
         }
 
-        if !self
+        // The capability gate: "hidden" (registered but not exposed) and
+        // "absent" (not registered at all) must be indistinguishable on
+        // the wire (§1c(iii)) — both fall through to the same
+        // `endpoint_unreachable_error`/`NoRoute` handling below via one
+        // `Option`.
+        let exposed = self
             .inner
             .exposed
             .lock()
             .expect("exposed lock")
-            .contains(&target)
-        {
-            return Err(MessageError::NotExposed);
-        }
-
-        let handler = self
-            .inner
-            .handlers
-            .lock()
-            .expect("handlers lock")
-            .get(&target)
-            .map(|(handler, _)| Arc::clone(handler));
-        let Some(handler) = handler else {
-            return Err(MessageError::NoRoute(target.to_string()));
+            .contains(&target);
+        let handler = if exposed {
+            self.inner
+                .handlers
+                .lock()
+                .expect("handlers lock")
+                .get(&target)
+                .map(|(_local, handler)| Arc::clone(handler))
+        } else {
+            None
         };
 
-        let tag = envelope.tag;
+        let Some(handler) = handler else {
+            if tag != 0 {
+                let out = Envelope {
+                    tag,
+                    body: Some(endpoint_unreachable_error()),
+                };
+                return Ok(Some(encode(&out)?));
+            }
+            // No terminal reply exists for a D*; this is the one place
+            // the gate surfaces to the caller as a local `Err` instead of
+            // a wire reply. Distinguish "hidden" (registered, not
+            // exposed) from "absent" (not registered) here, for
+            // operators — this local distinction never reaches the wire;
+            // only the one shared `RError` code above does (§1c(iii)).
+            let registered = self
+                .inner
+                .handlers
+                .lock()
+                .expect("handlers lock")
+                .contains_key(&target);
+            return Err(if registered {
+                MessageError::NotExposed
+            } else {
+                MessageError::NoRoute(target.to_string())
+            });
+        };
+
         let is_request = body.kind() == Kind::Request;
         let reply = handler
             .handle(
@@ -478,13 +771,38 @@ impl InboundSink {
                 tag,
                 body: Some(reply_body),
             };
-            let bytes = encode(&out)?;
-            let remote = self.inner.remote_provider().ok_or_else(|| {
-                MessageError::NoRoute("no RemoteTransport configured to send reply".into())
-            })?;
-            remote.send(&Address::Endpoint(target), bytes).await?;
+            Ok(Some(encode(&out)?))
+        } else {
+            Ok(None)
         }
-        Ok(())
+    }
+}
+
+/// Drain a registered endpoint's local-dispatch mailbox and run its
+/// handler for each envelope, resolving `pending` for a `T*` exactly as a
+/// real connection would (messaging-architect review §1f). Ends when
+/// every [`LocalConn::mailbox`] sender is dropped (the endpoint's own
+/// `handlers` entry, plus any `Messenger` cloned from it, all gone) or the
+/// endpoint's [`Endpoint::drop`] aborts this task directly.
+async fn local_dispatch_loop(
+    handler: Arc<dyn Handler>,
+    mut mailbox: mpsc::UnboundedReceiver<Envelope>,
+    pending: Arc<Mutex<HashMap<u32, oneshot::Sender<Body>>>>,
+) {
+    while let Some(envelope) = mailbox.recv().await {
+        let tag = envelope.tag;
+        let is_request = envelope
+            .body
+            .as_ref()
+            .map(|b| b.kind() == Kind::Request)
+            .unwrap_or(false);
+        let reply = handler.handle(envelope, Origin::current_process()).await;
+        if is_request {
+            if let Some(tx) = pending.lock().expect("pending lock").remove(&tag) {
+                let reply_body = reply.unwrap_or_else(missing_reply_error);
+                let _ = tx.send(reply_body);
+            }
+        }
     }
 }
 
@@ -505,9 +823,9 @@ async fn accept_loop(
                     .expect("connections lock")
                     .push(Arc::downgrade(&conn));
                 let handler = Arc::clone(&handler);
-                tokio::spawn(async move {
-                    serve_accepted(conn, handler).await;
-                });
+                let pending = Arc::new(Mutex::new(HashMap::new()));
+                let (liveness, _alive_rx) = Liveness::new();
+                tokio::spawn(run_bus_connection(conn, handler, pending, liveness));
             }
             Err(error) => {
                 tracing::warn!(%error, "message-kit: local bus accept failed; stopping listener");
@@ -517,12 +835,29 @@ async fn accept_loop(
     }
 }
 
-/// Serve one accepted local-bus connection: resolve `Origin::Local` from
-/// `SO_PEERCRED`, then dispatch every inbound `Envelope` to `handler`,
-/// replying on the same tag for a `T*` request. Ends on EOF, a
-/// transport/decode error, or the endpoint's `Drop` shutting the
-/// connection down.
-async fn serve_accepted(conn: Arc<UnixSeqpacket>, handler: Arc<dyn Handler>) {
+/// The one connection loop shared by both sides of the local bus
+/// (messaging-architect review §1b(ii)): an accepted connection
+/// ([`accept_loop`]) and a dialed connection ([`Router::dial_local`]) are
+/// served identically. Resolves `Origin::Local` from `SO_PEERCRED`, then
+/// for every inbound `Envelope`:
+///
+/// 1. rejects a tag/kind grammar violation (replying with
+///    `RError(MALFORMED_ENVELOPE)` on `tag != 0`, dropping on `tag == 0`);
+/// 2. resolves `pending` if the tag correlates to a request *we* sent
+///    over this connection and the body is terminal (§1c(ii)) — a
+///    non-terminal body on a pending tag is logged and dropped instead;
+/// 3. drops an orphaned terminal reply that matched nothing pending;
+/// 4. otherwise dispatches a fresh `T*`/`D*` to `handler`, replying on the
+///    same tag for a `T*`.
+///
+/// Ends on EOF, a transport/decode error, or the owning [`Endpoint`]'s
+/// `Drop` shutting the connection down.
+async fn run_bus_connection(
+    conn: Arc<UnixSeqpacket>,
+    handler: Arc<dyn Handler>,
+    pending: Arc<Mutex<HashMap<u32, oneshot::Sender<Body>>>>,
+    liveness: Liveness,
+) {
     let origin = match conn.peer_cred() {
         Ok(cred) => Origin::Local {
             uid: cred.uid(),
@@ -530,6 +865,7 @@ async fn serve_accepted(conn: Arc<UnixSeqpacket>, handler: Arc<dyn Handler>) {
         },
         Err(error) => {
             tracing::warn!(%error, "message-kit: SO_PEERCRED failed; dropping connection");
+            liveness.kill();
             return;
         }
     };
@@ -556,19 +892,79 @@ async fn serve_accepted(conn: Arc<UnixSeqpacket>, handler: Arc<dyn Handler>) {
             }
         };
         let tag = envelope.tag;
-        let is_request = envelope
-            .body
-            .as_ref()
-            .map(|b| b.kind() == Kind::Request)
-            .unwrap_or(false);
+        let Some(body) = envelope.body else {
+            tracing::warn!("message-kit: empty envelope body on local bus; dropping frame");
+            continue;
+        };
 
-        let reply = handler.handle(envelope, origin).await;
+        if !body.kind().tag_is_valid(tag) {
+            tracing::warn!(
+                tag,
+                kind = ?body.kind(),
+                "message-kit: tag/kind grammar violation on local bus"
+            );
+            if tag != 0 {
+                let out = Envelope {
+                    tag,
+                    body: Some(malformed_envelope_error()),
+                };
+                if let Ok(bytes) = encode(&out) {
+                    if conn.send(&bytes).await.is_err() {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+
+        if tag != 0 {
+            let matched_terminal = {
+                let guard = pending.lock().expect("pending lock");
+                guard.get(&tag).map(|_| body.is_terminal_reply())
+            };
+            match matched_terminal {
+                Some(true) => {
+                    if let Some(tx) = pending.lock().expect("pending lock").remove(&tag) {
+                        let _ = tx.send(body);
+                    }
+                    continue;
+                }
+                Some(false) => {
+                    tracing::warn!(
+                        tag,
+                        "message-kit: non-terminal body on a pending tag; grammar violation, \
+                         dropped"
+                    );
+                    continue;
+                }
+                None => {}
+            }
+        }
+
+        if matches!(body.kind(), Kind::Response | Kind::Error) {
+            tracing::debug!(
+                tag,
+                "message-kit: terminal reply with no matching pending request; dropped"
+            );
+            continue;
+        }
+
+        let is_request = body.kind() == Kind::Request;
+        let reply = handler
+            .handle(
+                Envelope {
+                    tag,
+                    body: Some(body),
+                },
+                origin,
+            )
+            .await;
 
         if is_request {
-            let body = reply.unwrap_or_else(missing_reply_error);
+            let reply_body = reply.unwrap_or_else(missing_reply_error);
             let out = Envelope {
                 tag,
-                body: Some(body),
+                body: Some(reply_body),
             };
             match encode(&out) {
                 Ok(bytes) => {
@@ -585,39 +981,53 @@ async fn serve_accepted(conn: Arc<UnixSeqpacket>, handler: Arc<dyn Handler>) {
         // A Delivery's reply (if any) is ignored — deliveries never
         // expect one.
     }
+    liveness.kill();
 }
 
-/// Read loop for a [`Router::dial_local`] connection: correlates every
-/// inbound frame by tag against `pending`, fires `liveness.kill()` on EOF
-/// or error.
-async fn bus_read_loop(
-    conn: Arc<UnixSeqpacket>,
-    pending: Arc<Mutex<HashMap<u32, oneshot::Sender<Body>>>>,
-    liveness: Liveness,
-) {
-    let mut buf = vec![0u8; MAX_ENVELOPE_BYTES];
-    loop {
-        let info = match conn.recv(&mut buf).await {
-            Ok(info) if info.bytes_read() > 0 => info,
-            _ => break, // EOF or error.
-        };
-        let envelope = match decode(&buf[..info.bytes_read()], MAX_ENVELOPE_BYTES) {
-            Ok(envelope) => envelope,
-            Err(error) => {
-                tracing::warn!(%error, "message-kit: malformed envelope on dialed connection");
-                continue;
-            }
-        };
-        let Some(body) = envelope.body else { continue };
-        if let Some(tx) = pending.lock().expect("pending lock").remove(&envelope.tag) {
-            let _ = tx.send(body);
-        } else {
-            tracing::debug!(
-                tag = envelope.tag,
-                "message-kit: unsolicited frame on a dial_local connection; dropped \
-                 (dial_local is outbound-only in this slice)"
-            );
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Messaging-architect review §1g: a pending-tag collision must
+    /// return `MessageError::TagInUse` for the *new* registration rather
+    /// than silently evicting the original — the evicted `oneshot::Sender`
+    /// dropping would otherwise fail the original caller, who did nothing
+    /// wrong. `LocalConn`'s and `BusConn`'s own pending maps (see
+    /// `src/messenger.rs`) use the identical check-then-insert-under-lock
+    /// pattern exercised here against `RouterInner`'s remote pending map;
+    /// this is the representative regression test for that pattern.
+    #[test]
+    fn try_register_pending_rejects_a_tag_collision_without_evicting_the_original() {
+        let router = Router::new();
+        let (tx1, _rx1) = oneshot::channel();
+        let (tx2, _rx2) = oneshot::channel();
+
+        router
+            .inner
+            .try_register_pending(7, tx1)
+            .expect("first registration on a fresh tag must succeed");
+
+        let err = router
+            .inner
+            .try_register_pending(7, tx2)
+            .expect_err("a tag collision must be rejected, not silently evict the original");
+        assert!(matches!(err, MessageError::TagInUse));
+
+        // The original pending entry must still be there afterwards.
+        assert!(router
+            .inner
+            .pending
+            .lock()
+            .expect("pending lock")
+            .contains_key(&7));
     }
-    liveness.kill();
+
+    #[test]
+    fn next_endpoint_id_is_monotonic_and_starts_at_one() {
+        let router = Router::new();
+        let first = router.inner.next_endpoint_id();
+        let second = router.inner.next_endpoint_id();
+        assert_eq!(first, EndpointId(1));
+        assert_eq!(second, EndpointId(2));
+    }
 }

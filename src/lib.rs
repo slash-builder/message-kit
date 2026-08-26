@@ -24,7 +24,15 @@
 //! `Origin::Local`. See `src/router.rs`'s module doc for exactly how
 //! addressing resolves — the interface spec fixes `Router`'s method
 //! signatures but deliberately leaves the bus's connection mechanics to
-//! the implementation.
+//! the implementation. The T/R/D grammar (tag ⟺ kind) is enforced by the
+//! router itself, on the local mailbox and both socket paths — see
+//! `src/envelope.rs`'s `Kind::tag_is_valid` and `src/router.rs`'s
+//! grammar-checking call sites.
+//!
+//! `messages` is the curated, hand-listed façade over the vendored
+//! `quickring.v1` payload types (`TPing`, `RPing`, `TVersion`, ...) — see
+//! that module's doc for why it exists and why it isn't a blanket
+//! re-export.
 //!
 //! See `AGENT.md` and `softsurve/sol/weekly/2026-05-kit-model-lock.md`.
 
@@ -36,6 +44,7 @@ pub mod envelope;
 pub mod error;
 pub mod handler;
 pub mod lifecycle;
+pub mod messages;
 pub mod messenger;
 pub mod origin;
 pub mod router;
@@ -51,9 +60,6 @@ pub use messenger::Messenger;
 pub use origin::Origin;
 pub use router::{Endpoint, InboundSink, Router};
 pub use transport::RemoteTransport;
-
-#[cfg(test)]
-mod runtime_tests;
 
 /// The frozen wire token (interface spec §1.4, §5). Carried in
 /// `TVersion.version` / `RVersion.version` for protocol negotiation — the
