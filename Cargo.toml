@@ -13,7 +13,10 @@ categories = ["network-programming", "asynchronous"]
 path = "src/lib.rs"
 
 [build-dependencies]
+# Pure-Rust protobuf toolchain — no system `protoc` needed (see build.rs).
+# Matches quickring/fabric-kit's build.rs pattern exactly.
 prost-build = "0.13"
+protox = "0.7"
 
 [dependencies]
 prost = "0.13"

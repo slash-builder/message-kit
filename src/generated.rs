@@ -1,0 +1,18 @@
+//! Generated `quickring.v1` protobuf types.
+//!
+//! Generated at build time by `build.rs` (`protox` + `prost-build`) from the
+//! **vendored canonical schema** `proto/quickring/v1/quickring.proto` — a
+//! byte-identical pinned copy of the schema `quickring/fabric-kit` ships
+//! (see `proto/VENDORED.md`). Do not edit the generated code, and do not
+//! edit the vendored `.proto` here.
+//!
+//! This module is deliberately **private to the crate**. The public surface
+//! is the hand-curated re-export list in `src/envelope.rs` / `src/lib.rs`
+//! (interface spec §4) — callers reach `Envelope`, `Body`, `RError`,
+//! `ErrorCode` through those, never through `generated::` directly.
+
+pub(crate) mod v1 {
+    // Generated code; keep lints off the include.
+    #![allow(clippy::all, clippy::pedantic, missing_docs)]
+    include!(concat!(env!("OUT_DIR"), "/quickring.v1.rs"));
+}

@@ -33,20 +33,33 @@ Strategic home is clusterzer0. The physical repo move from
 
 ```
 Envelope {
-  tag: u64                     — correlation id for T/R pairs
-  message: oneof {
-    T*  — request (client → server)
-    R*  — response (server → client)
-    D*  — async delivery (server → client, no T pair)
-    RError  — error response
+  tag: u32                     — correlation id for T/R pairs (0 = D-message)
+  body: oneof {
+    T*      — request (client → server), field numbers 10–15/20–25/30/31/40/41/50
+    R*      — response (server → client), same neighbourhoods
+    RError  — terminal error alternative to any R*, field 99
+    D*      — async delivery (server → client, tag always 0), fields 100–105
   }
 }
 ```
 
-The wire format is **protobuf** (`prost`). The envelope is shared across
-local IPC and Quickring's remote transport — the same bytes flow through
-both. Quickring only swaps the *transport* (`AF_UNIX` socket ↔
-WebSocket) at the box boundary.
+The wire format is **protobuf** (`prost`), generated from a **byte-identical
+vendored copy** of `quickring/fabric-kit`'s `proto/quickring/v1/quickring.proto`
+(package `quickring.v1`, kept unrenamed pre-QR-33 — see `proto/VENDORED.md`).
+message-kit is the *second implementation* of the one shipping wire
+contract, not a competing definition: same field numbers, same
+`ErrorCode` catalogue, all ~24 oneof arms generated (never truncated to a
+"base-layer subset"). The envelope is shared across local IPC and
+Quickring's remote transport — the same bytes flow through both. Quickring
+only swaps the *transport* (`AF_UNIX` socket ↔ WebSocket) at the box
+boundary; crossing it reframes the bytes, it never re-encodes them.
+
+The hand-written `Kind` classifier (`src/envelope.rs`) recovers the T/R/D
+grammar proto3 itself can't express — see
+`dlockamy/vault: wiki/decisions/message-kit-interface-spec-2026-08-25.md`
+(the messaging-architect's lockable interface spec) for the full
+rationale and the `RemoteTransport`/`Router`/`Messenger` surface this Kit
+still owes (the runtime slice, not yet implemented).
 
 ---
 
@@ -54,8 +67,12 @@ WebSocket) at the box boundary.
 
 **In scope:**
 
-- `proto/v1/envelope.proto` — the canonical envelope + base messages.
-- Generated bindings for the envelope.
+- `proto/quickring/v1/quickring.proto` — the vendored canonical envelope +
+  full message set (byte-identical to `fabric-kit`'s copy; see
+  `proto/VENDORED.md`).
+- Generated bindings for the envelope (`build.rs` via `protox` +
+  `prost-build`), plus the hand-written `Kind` classifier and
+  `encode`/`decode` codec (`src/envelope.rs`, `src/codec.rs`) — **done**.
 - Local IPC bus: `AF_UNIX SOCK_SEQPACKET` listener + connection model.
 - Registry: register a handler under an address.
 - Router: route table, fanout, T/R correlation.
@@ -75,7 +92,9 @@ WebSocket) at the box boundary.
 ## Stack
 
 - Rust 2021 edition.
-- `prost` v0.13 + `prost-build` (build.rs).
+- `prost` v0.13 + `prost-build` + `protox` (build.rs; pure-Rust proto
+  compilation, no system `protoc` needed — matches `fabric-kit`'s
+  build.rs pattern exactly).
 - `tonic` (optional, if gRPC-flavored bindings prove useful).
 - `tokio` v1 (`net`, `io-util`, `sync`).
 - `bytes` v1.
@@ -89,21 +108,22 @@ WebSocket) at the box boundary.
 ```
 message-kit/
 ├── proto/
-│   └── v1/
-│       └── envelope.proto
-├── build.rs              — prost-build hook
+│   ├── VENDORED.md          — vendor provenance + refresh procedure
+│   └── quickring/v1/
+│       └── quickring.proto  — vendored canonical schema, byte-identical to fabric-kit's
+├── build.rs                 — protox + prost-build hook
 ├── src/
-│   ├── lib.rs            — public API
-│   ├── envelope.rs       — generated re-exports + helpers
-│   ├── codec.rs          — frame codec for AF_UNIX
-│   ├── transport/
-│   │   ├── mod.rs        — Transport trait
-│   │   ├── unix.rs       — AF_UNIX SOCK_SEQPACKET listener
-│   │   └── remote.rs     — RemoteTransport provider interface
-│   ├── router.rs         — route table, fanout, correlation
-│   ├── messenger.rs      — handler API (looper + handler)
-│   ├── lifecycle.rs      — death-notification + liveness
-│   └── error.rs          — RError model
+│   ├── lib.rs         — public API: Envelope, Body, RError, ErrorCode, Kind,
+│   │                     encode, decode, MAX_ENVELOPE_BYTES, MessageError,
+│   │                     WIRE_PROTOCOL
+│   ├── generated.rs   — private: include!()s the prost-build output
+│   ├── envelope.rs    — re-exports + hand-written Kind classifier — done
+│   ├── codec.rs        — encode/decode/MAX_ENVELOPE_BYTES — done
+│   ├── transport.rs    — RemoteTransport — placeholder, runtime slice
+│   ├── router.rs       — route table, fanout — placeholder, runtime slice
+│   ├── messenger.rs    — handler API (looper + handler) — placeholder
+│   ├── lifecycle.rs    — death-notification + liveness — placeholder
+│   └── error.rs        — MessageError
 ├── Cargo.toml
 ├── Jenkinsfile
 └── Makefile
@@ -123,15 +143,21 @@ message-kit/
 
 ## CI/CD
 
-Jenkins → Nexus cargo-hosted. `build.rs` runs `prost-build` over
-`proto/v1/envelope.proto`.
+Jenkins → Nexus cargo-hosted. `build.rs` runs `protox` + `prost-build` over
+`proto/quickring/v1/quickring.proto` (pure-Rust proto compilation — the
+`apt-get install protobuf-compiler` step in the Jenkinsfile predates this
+and is no longer load-bearing now that no system `protoc` is required;
+left in place as a devops-owned cleanup, not touched here).
 
 ---
 
 ## Open work (DEV-1 children)
 
-- [ ] **DEV-2** — `proto/v1/envelope.proto` + base message protocol +
-      bindings.
+- [x] **DEV-2** — vendored `proto/quickring/v1/quickring.proto` + generated
+      bindings + `Kind` classifier + `encode`/`decode` codec (the
+      "wire-types + codec" slice of the messaging-architect's interface
+      spec). `Router`/`Messenger`/`Handler`/`RemoteTransport`/lifecycle —
+      DEV-3 through DEV-8 below — remain the runtime slice, not yet built.
 - [ ] **DEV-3** — local transport: `AF_UNIX SOCK_SEQPACKET` bus.
 - [ ] **DEV-4** — local router: registry, route table, fanout.
 - [ ] **DEV-5** — `RemoteTransport` provider interface + capability gate.
