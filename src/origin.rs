@@ -5,7 +5,16 @@
 
 /// Where an inbound message came from, from the receiving
 /// [`crate::handler::Handler`]'s point of view.
+///
+/// `#[non_exhaustive]`, matching [`crate::address::Address`]: the pending
+/// server-originate-to-peer design question
+/// (`dlockamy/vault: wiki/questions/message-kit-server-originate-to-peer.md`)
+/// may add a field or variant here (e.g. a `peer: EndpointId` on `Local`,
+/// per that doc's leaning) once answered — a downstream `match` written
+/// against today's shape must not silently become unsound the day that
+/// lands. Costs nothing today; keeps the door open for free.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Origin {
     /// A peer on this box: either a real `AF_UNIX SOCK_SEQPACKET` local-bus
     /// connection (`uid`/`pid` read from `SO_PEERCRED` on accept) or a
