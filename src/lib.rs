@@ -7,39 +7,53 @@
 //! Quickring's Current daemon plugs in as the remote-transport provider —
 //! see Fabric Kit (`quickring/fabric-kit`).
 //!
-//! ## This slice: wire-types + codec
+//! ## Slices shipped
 //!
-//! This crate currently ships the **wire-types + codec slice** of the
-//! messaging-architect's lockable interface spec
-//! (`dlockamy/vault: wiki/decisions/message-kit-interface-spec-2026-08-25.md`,
-//! §"Implementation slices" item 1): the vendored `quickring.v1` schema
-//! (`proto/quickring/v1/quickring.proto`, byte-identical to
-//! `quickring/fabric-kit`'s copy — see `proto/VENDORED.md`), its generated
-//! `Envelope`/`Body`/`RError`/`ErrorCode` types, the hand-written T/R/D
-//! `Kind` classifier, and the plain-prost `encode`/`decode` codec.
+//! **Wire-types + codec** (spec's "Implementation slices" item 1): the
+//! vendored `quickring.v1` schema (`proto/quickring/v1/quickring.proto`,
+//! byte-identical to `quickring/fabric-kit`'s copy — see
+//! `proto/VENDORED.md`), its generated `Envelope`/`Body`/`RError`/
+//! `ErrorCode` types, the hand-written T/R/D `Kind` classifier, and the
+//! plain-prost `encode`/`decode` codec.
 //!
-//! `Router`, `Messenger`, `Handler`, `Origin`, and a spec-shaped
-//! `RemoteTransport` are the **runtime slice** (spec item 2) and are not
-//! implemented yet; `router`, `messenger`, `lifecycle`, and `transport`
-//! below are placeholder modules only, kept compiling so downstream code
-//! can depend on this crate today.
+//! **Runtime** (spec item 2): `Router`, `Endpoint`, `Messenger`,
+//! `Handler`, `Origin`, `DeathNotification`, and a spec-shaped
+//! `RemoteTransport`, built over a real local `AF_UNIX SOCK_SEQPACKET`
+//! bus (`tokio-seqpacket`, since `tokio::net` itself has no
+//! `SOCK_SEQPACKET` support) with `SO_PEERCRED`-resolved
+//! `Origin::Local`. See `src/router.rs`'s module doc for exactly how
+//! addressing resolves — the interface spec fixes `Router`'s method
+//! signatures but deliberately leaves the bus's connection mechanics to
+//! the implementation.
 //!
 //! See `AGENT.md` and `softsurve/sol/weekly/2026-05-kit-model-lock.md`.
 
 mod generated;
 
+pub mod address;
 pub mod codec;
 pub mod envelope;
 pub mod error;
+pub mod handler;
 pub mod lifecycle;
 pub mod messenger;
+pub mod origin;
 pub mod router;
 pub mod transport;
 
+pub use address::{Address, EndpointId};
 pub use codec::{decode, encode, MAX_ENVELOPE_BYTES};
 pub use envelope::{Body, Envelope, ErrorCode, Kind, RError};
 pub use error::MessageError;
-pub use router::Router;
+pub use handler::Handler;
+pub use lifecycle::DeathNotification;
+pub use messenger::Messenger;
+pub use origin::Origin;
+pub use router::{Endpoint, InboundSink, Router};
+pub use transport::RemoteTransport;
+
+#[cfg(test)]
+mod runtime_tests;
 
 /// The frozen wire token (interface spec §1.4, §5). Carried in
 /// `TVersion.version` / `RVersion.version` for protocol negotiation — the
