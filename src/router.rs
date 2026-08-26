@@ -226,22 +226,45 @@ pub(crate) fn malformed_envelope_error() -> Body {
     })
 }
 
+/// The single wire code for "this box will not route to that target" —
+/// used identically by both the `NotExposed` and `NoRoute` synthesis
+/// paths in [`endpoint_unreachable_error`], so the two paths cannot drift
+/// apart and the swap below is a one-line change.
+///
+/// Stopgap per the data-architect's ruling
+/// (dlockamy/vault:
+/// wiki/decisions/errorcode-endpoint-unreachable-ruling-2026-08-26.md;
+/// also posted at
+/// https://github.com/slash-builder/message-kit/pull/2#issuecomment-5425727470):
+/// `ErrorCode::Internal` (the messaging-architect review's original
+/// stopgap suggestion) is overruled — `Internal` means "hub-side bug;
+/// report to ops," and this path is a routine, expected event any
+/// unauthenticated remote peer can trigger, so routing it there corrupts
+/// ops alerting and hands a prober a free error-budget amplifier.
+/// `TemporarilyUnavailable` is semantically wrong too (it implies
+/// transience) but operationally benign — inside the base emit band,
+/// triggers bounded client backoff rather than a false outage signal.
+///
+/// TODO(QR): swap for `ErrorCode::EndpointUnreachable` (value 14) once it
+/// lands in the canonical schema. The vocabulary ruling itself is
+/// **done** (ratified 2026-08-26) — what's pending is the v1 tag /
+/// canonical-schema resolution: `quickring/quickring.me` must add the
+/// value first (message-kit is a conforming implementation, not the
+/// schema owner, per ADR-0002), then `fabric-kit`/`hub` re-vendor, then
+/// this repo re-vendors and bumps `proto/VENDORED.md`. Only this line
+/// changes when that lands.
+const UNROUTABLE_TARGET_CODE: ErrorCode = ErrorCode::TemporarilyUnavailable;
+
 /// The terminal `RError` the router synthesizes for a `T*` aimed at an
 /// endpoint id that is either not exposed to remote or not registered at
 /// all — deliberately **one** code for both cases (messaging-architect
-/// review §1c(iii)), so an off-box peer can never use the specific code
-/// returned to enumerate which local endpoints exist versus which are
-/// merely hidden.
-///
-/// TODO(data-architect): swap `ErrorCode::Internal` for the proposed
-/// `ErrorCode::EndpointUnreachable` (value 14, next free slot in the
-/// 10–13 base-emit band) once ratified. The messaging-architect is
-/// carrying that vocabulary request — see review
-/// #pullrequestreview-5030586439 §1c(iii) / follow-up F7. Only this
-/// constant changes when it lands.
+/// review §1c(iii); vocabulary ratified by data-architect, see
+/// [`UNROUTABLE_TARGET_CODE`]), so an off-box peer can never use the
+/// specific code returned to enumerate which local endpoints exist
+/// versus which are merely hidden.
 pub(crate) fn endpoint_unreachable_error() -> Body {
     Body::RError(RError {
-        code: ErrorCode::Internal as i32,
+        code: UNROUTABLE_TARGET_CODE as i32,
         message: "endpoint not reachable".into(),
         details: Vec::new(),
     })

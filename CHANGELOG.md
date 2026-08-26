@@ -82,12 +82,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   now part of this crate's public surface (via `messages`), adding an arm
   is source-breaking for any downstream `match` on `Body` without a `_ =>`
   wildcard. This asymmetry is deliberate and locked — see `src/messages.rs`.
-- `ENDPOINT_UNREACHABLE`, a proposed new `ErrorCode` for a gated/
-  unroutable `T*`'s synthesized `RError`, is pending a vocabulary ruling
-  from data-architect (`ErrorCode` lives in the vendored wire schema, not
-  this crate). `ErrorCode::Internal` is used as a placeholder in the
-  interim — see `src/router.rs`'s `endpoint_unreachable_error` and
-  messaging-architect review #pullrequestreview-5030586439 §1c(iii)/F7.
+- `ENDPOINT_UNREACHABLE = 14`, for a gated/unroutable `T*`'s synthesized
+  `RError`, is **ratified** by data-architect (`ErrorCode` lives in the
+  vendored wire schema, not this crate — see
+  `dlockamy/vault: wiki/decisions/errorcode-endpoint-unreachable-ruling-2026-08-26.md`)
+  but does not land in this repo yet: `message-kit` is a conforming
+  implementation of the canonical `quickring.me` schema, not its owner
+  (ADR-0002), so the value must land there first, then re-vendor through
+  `fabric-kit`/`hub`, then here. Per the same ruling, the interim stopgap
+  is `ErrorCode::TemporarilyUnavailable` (not `Internal`, as the
+  messaging-architect's original review suggested — `Internal` means
+  "hub-side bug, report to ops," and this path is a routine event any
+  unauthenticated remote peer can trigger) — see `src/router.rs`'s
+  `UNROUTABLE_TARGET_CODE`/`endpoint_unreachable_error`.
 
 - Initial scaffold: `message-kit` Rust crate (local IPC framework with
   a pluggable remote-transport seam).
