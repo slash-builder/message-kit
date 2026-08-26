@@ -115,7 +115,7 @@ Three properties drive the design:
 ## Building from source
 
 ```bash
-git clone https://github.com/clusterzer0/message-kit.git
+git clone https://github.com/slash-builder/message-kit.git
 cd message-kit
 make all          # build + lint + test
 ```
@@ -136,8 +136,8 @@ Apache-2.0 — see [LICENSE](LICENSE).
 
 ## About
 
-Part of the **Lockamy Studios Kit ecosystem**, in the developer-tools
-home at [clusterzer0](https://github.com/clusterzer0). The
+Part of the **Lockamy Studios Kit ecosystem**, in the OSS-infrastructure
+org at [slash-builder](https://github.com/slash-builder). The
 [Quickring](https://github.com/quickring) fabric's "Current" daemon
 is the canonical remote-transport implementation; on-device DeviceNix
 services participate as local handlers on the bus.

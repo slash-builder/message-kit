@@ -1,5 +1,5 @@
 # Messaging Kit — Agent Context
-# clusterzer0/message-kit
+# slash-builder/message-kit
 #
 # Paste this file into your AI's system prompt to work on this repo.
 # ─────────────────────────────────────────────────────────────────────────────
@@ -24,8 +24,9 @@ in-process message dispatch. It works with zero Quickring; remote
 delivery is plugged in by a separate process (Quickring's Current
 daemon) via the `RemoteTransport` interface.
 
-Strategic home is clusterzer0. The physical repo move from
-`devicenix/core` to `clusterzer0/message-kit` is complete.
+Strategic home is slash-builder (clusterzer0 dissolved into slash-builder
+2026-08-23). The physical repo move from `devicenix/core` to
+`slash-builder/message-kit` is complete.
 
 ---
 
