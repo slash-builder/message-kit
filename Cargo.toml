@@ -33,6 +33,12 @@ protox = "0.7"
 prost = "0.13"
 prost-types = "0.13"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time"] }
+# `tokio::net` has no `SOCK_SEQPACKET` support (verified against the
+# pinned tokio version before adding this — see the PR description).
+# `tokio-seqpacket` wraps AF_UNIX SOCK_SEQPACKET for tokio via
+# `AsyncFd`/mio underneath, and its `UCred`/`peer_cred()` gives us
+# SO_PEERCRED for `Origin::Local` for free.
+tokio-seqpacket = "0.9"
 bytes = "1"
 tracing = "0.1"
 thiserror = "1.0"

@@ -32,6 +32,23 @@ pub enum Kind {
     Delivery,
 }
 
+impl Kind {
+    /// Whether `tag` is grammatically legal for this `Kind` — the
+    /// biconditional `tag == 0 ⟺ Kind::Delivery` (interface spec §1).
+    /// Enforced by the [`crate::router::Router`], on both the local mailbox
+    /// and the wire, per the messaging-architect's review
+    /// (#pullrequestreview-5030586439 §1e): a `Request`/`Response`/`Error`
+    /// body is only legal with `tag != 0`; a `Delivery` body is only legal
+    /// with `tag == 0`. Never enforced by silently coercing the tag —
+    /// callers construct the `Envelope`; this only classifies it.
+    pub fn tag_is_valid(&self, tag: u32) -> bool {
+        match self {
+            Kind::Delivery => tag == 0,
+            Kind::Request | Kind::Response | Kind::Error => tag != 0,
+        }
+    }
+}
+
 impl Body {
     /// Classify this body per the T/R/D grammar.
     pub fn kind(&self) -> Kind {
@@ -174,6 +191,16 @@ mod tests {
         assert_eq!(e.kind(), Kind::Error);
         assert!(e.is_terminal_reply());
         assert_eq!(e.type_name(), "RError");
+    }
+
+    #[test]
+    fn tag_grammar_is_a_strict_biconditional() {
+        assert!(Kind::Delivery.tag_is_valid(0));
+        assert!(!Kind::Delivery.tag_is_valid(1));
+        for kind in [Kind::Request, Kind::Response, Kind::Error] {
+            assert!(!kind.tag_is_valid(0), "{kind:?} must reject tag 0");
+            assert!(kind.tag_is_valid(1), "{kind:?} must accept a non-zero tag");
+        }
     }
 
     #[test]
