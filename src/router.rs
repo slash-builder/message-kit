@@ -24,6 +24,10 @@
 //!   kernel-verified peer credential — deliberately *not* gated by
 //!   `expose_to_remote` (that gate is about off-box reachability; an
 //!   on-box peer is already vouched for). **§1a — affirmed, unchanged.**
+//!   Every connection *accepted* on that socket is itself allocated an
+//!   [`EndpointId`] and registered in `bus_conns`, exactly as a dialed
+//!   connection is — see "A connection is addressable from both ends"
+//!   below.
 //! - [`Router::dial_local`] is the client-side complement: given another
 //!   process's socket path (shared out of band — this crate does not
 //!   specify or implement discovery) and a [`Handler`] for whatever that
@@ -70,6 +74,83 @@
 //! `push` carries an address at all, since `Envelope` itself has none, and
 //! for the corrected `push` contract (§1c).
 //!
+//! ## A connection is addressable from both ends
+//!
+//! Ruled by the messaging-architect, 2026-08-26
+//! (`dlockamy/vault: wiki/questions/message-kit-server-originate-to-peer.md`,
+//! Option B). Before that ruling, [`accept_loop`] minted a `pending` map
+//! and handed it to [`run_bus_connection`] but **never registered the
+//! accepted connection in `bus_conns`** — so no [`EndpointId`] named it,
+//! [`Router::messenger`] could never address it, and a registered
+//! [`Handler`] could do exactly one thing: return one terminal reply,
+//! inline, from `handle()`. It could not send the protocol's canonical
+//! later-`D*` (`DPairResult` on tag 0), nor originate a `T*` of its own.
+//! The accept side's `pending` map was, by construction, dead code.
+//!
+//! Now: **[`RouterInner::adopt_connection`] is the one function both sides
+//! call.** [`Router::dial_local`] calls it with the socket it connected
+//! out on; [`accept_loop`] calls it with the socket it accepted. It mints
+//! an [`EndpointId`] from the same counter [`Router::register`] uses,
+//! builds one [`BusConn`], inserts it into the one `bus_conns` map, and
+//! spawns the one [`run_bus_connection`] loop. There is no accept-side
+//! shape and no dial-side shape; there is a connection.
+//!
+//! A handler learns its peer's id from
+//! [`crate::origin::Origin::Local`]'s `peer` field, which is `Some(id)`
+//! for anything that arrived over a real connection and `None` for
+//! in-process dispatch. `Origin` stays a `Copy` value type — an
+//! `EndpointId` is an address, not a resource — so the id outlives the
+//! `handle()` call that carried it, which is the whole point: the pairing
+//! flow sends its `DPairResult` when the approving device acts, long after
+//! the claim's `R*` was returned.
+//!
+//! ### Tag namespaces are per-connection **per direction**
+//!
+//! A consequence that only becomes reachable once both ends can originate,
+//! and which is load-bearing enough to state as wire semantics rather than
+//! leave as an implementation note: **each side of a connection allocates
+//! tags from its own counter, so the same integer names two unrelated
+//! exchanges at once.** Both counters start at 1; a server's outstanding
+//! `T*` at tag 1 and a client's `T*` at tag 1 are different messages.
+//!
+//! The direction is already carried, unambiguously, by the grammar — no
+//! wire field is needed and none is added:
+//!
+//! - an inbound `R*`/`RError` (`is_terminal_reply()`) is a reply to
+//!   something **we** originated, so its tag is in **our** namespace and is
+//!   correlated against `pending`;
+//! - an inbound `T*`/`D*` was originated by the **peer**, so its tag is in
+//!   the **peer's** namespace and is **never** matched against `pending` —
+//!   it is dispatched to the handler and, for a `T*`, answered on that tag.
+//!
+//! Consulting `pending` before classifying (which is what this code did
+//! before the ruling) makes a peer's legitimate `T*` collide with our own
+//! outstanding request and get silently dropped — breaking "one T receives
+//! exactly one terminal response" for a blameless peer. Classifying first
+//! also *strengthens* review §1c(ii)/§A3: only a terminal body can ever
+//! resolve a pending tag, so a peer still cannot answer a `TPing` with a
+//! `TPing`.
+//!
+//! ### Connection lifetime (F8)
+//!
+//! `bus_conns` used to be insert-only. Now the single
+//! [`run_bus_connection`] loop evicts its own entry when it ends — EOF,
+//! transport error, or a deliberate [`Router::disconnect`] — so both sides
+//! reclaim through one code path, and an address to a dead connection
+//! becomes [`MessageError::NoRoute`] rather than a live-looking handle
+//! whose every `send` fails. [`Endpoint::drop`] additionally evicts its own
+//! accepted connections synchronously, so a dropped endpoint is
+//! immediately unaddressable rather than eventually so.
+//!
+//! [`Router::dial_local`] deliberately still returns a bare
+//! [`EndpointId`], not an RAII handle. An *accepted* connection has no
+//! caller to hold such a handle, so making the dialed side a droppable
+//! resource would reintroduce exactly the accept/dial asymmetry this
+//! design exists to remove — and an `EndpointId` must stay `Copy` to live
+//! in `Origin`. A connection's lifetime belongs to the peer relationship
+//! (EOF), not to a local handle. Deliberate close is
+//! [`Router::disconnect`], which works identically on both sides.
+//!
 //! ## The T/R/D grammar is enforced here, not just documented
 //!
 //! Per the messaging-architect's review (§1e), the router enforces the
@@ -86,7 +167,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 
 use bytes::Bytes;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -148,12 +229,16 @@ pub(crate) struct RouterInner {
 }
 
 /// A local-bus connection — either accepted via [`Router::register`]'s
-/// listener or dialed via [`Router::dial_local`]. The two are symmetric:
-/// both are read and served by [`run_bus_connection`], both carry a
-/// `pending` map for requests *this* side originated over the connection,
-/// and both carry a `Handler` for requests/deliveries the *peer*
-/// originates. Cloneable handle to shared state; the actual socket is
-/// owned by one [`run_bus_connection`] task.
+/// listener or dialed via [`Router::dial_local`]. The two are symmetric,
+/// and since the server-originate-to-peer ruling that symmetry is
+/// structural rather than merely described: both are created by the one
+/// [`RouterInner::adopt_connection`], both live in the one `bus_conns`
+/// map under an id from the one counter, both are read and served by the
+/// one [`run_bus_connection`] loop, both carry a `pending` map for
+/// requests *this* side originated over the connection, and both carry a
+/// `Handler` for requests/deliveries the *peer* originates. Cloneable
+/// handle to shared state; the actual socket is owned by one
+/// [`run_bus_connection`] task.
 #[derive(Clone)]
 pub(crate) struct BusConn {
     pub(crate) conn: Arc<UnixSeqpacket>,
@@ -348,7 +433,12 @@ impl Router {
         ));
 
         let connections: ConnList = Arc::new(Mutex::new(Vec::new()));
-        let accept_task = tokio::spawn(accept_loop(listener, handler, Arc::clone(&connections)));
+        let accept_task = tokio::spawn(accept_loop(
+            listener,
+            handler,
+            Arc::clone(&connections),
+            Arc::downgrade(&self.inner),
+        ));
 
         Ok(Endpoint {
             id,
@@ -379,6 +469,11 @@ impl Router {
     /// caller with nothing to serve over this connection passes a
     /// [`Handler`] that always returns `None`; that is an honest three
     /// lines, not a hole this API papers over with an `Option`.
+    ///
+    /// Returns a bare `EndpointId` rather than an RAII handle, deliberately
+    /// — see the module doc's "Connection lifetime (F8)". The entry is
+    /// evicted from the route table when the connection dies; close one
+    /// early with [`Router::disconnect`].
     pub async fn dial_local<H: Handler + 'static>(
         &self,
         path: impl AsRef<Path>,
@@ -387,26 +482,40 @@ impl Router {
         let conn = UnixSeqpacket::connect(path.as_ref())
             .await
             .map_err(MessageError::Io)?;
-        let conn = Arc::new(conn);
-        let pending = Arc::new(Mutex::new(HashMap::new()));
-        let (liveness, alive_rx) = Liveness::new();
-        let id = self.inner.next_endpoint_id();
+        Ok(self
+            .inner
+            .adopt_connection(Arc::new(conn), Arc::new(handler)))
+    }
 
-        let bus = BusConn {
-            conn: Arc::clone(&conn),
-            pending: Arc::clone(&pending),
-            tag_ctr: Arc::new(AtomicU32::new(1)),
-            alive: alive_rx,
-        };
-        self.inner
+    /// Close a local-bus connection this router knows by `id` — whether it
+    /// was dialed out by [`Router::dial_local`] or accepted on a registered
+    /// [`Endpoint`]'s socket. Removes it from the route table immediately
+    /// (so `messenger(Address::Endpoint(id))` is [`MessageError::NoRoute`]
+    /// from here on) and shuts the socket down, which gives the peer a real
+    /// EOF and fires this side's [`crate::lifecycle::DeathNotification`].
+    ///
+    /// Returns `true` if `id` named a live connection, `false` if it named
+    /// nothing (an already-dead connection, a registered endpoint — use
+    /// `drop(endpoint)` for those — or an unknown id). Idempotent.
+    ///
+    /// The deliberate-close counterpart to death-eviction, and the reason
+    /// `dial_local` does not need to return a droppable handle: it works
+    /// identically on both ends of a connection, which an RAII handle
+    /// could not (an accepted connection has no caller to hold one).
+    pub fn disconnect(&self, id: EndpointId) -> bool {
+        let removed = self
+            .inner
             .bus_conns
             .lock()
             .expect("bus_conns lock")
-            .insert(id, bus);
-
-        let handler: Arc<dyn Handler> = Arc::new(handler);
-        tokio::spawn(run_bus_connection(conn, handler, pending, liveness));
-        Ok(id)
+            .remove(&id);
+        match removed {
+            Some(bus) => {
+                let _ = bus.conn.shutdown(std::net::Shutdown::Both);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Set the single off-box transport provider. A second call replaces
@@ -503,6 +612,59 @@ impl RouterInner {
         EndpointId(self.next_id.fetch_add(1, Ordering::Relaxed) + 1)
     }
 
+    /// Take ownership of one established local-bus socket — **the single
+    /// place a `BusConn` is ever created**, called identically by
+    /// [`Router::dial_local`] (a socket we connected out on) and by
+    /// [`accept_loop`] (a socket we accepted). Mints an [`EndpointId`] from
+    /// the same counter [`Router::register`] uses, registers the connection
+    /// so [`Router::messenger`] can address it, and spawns the one
+    /// [`run_bus_connection`] loop that serves it in both directions.
+    ///
+    /// This function *is* the answer to "accept-side and dial-side stay one
+    /// shape with one loop": there is no second construction path to drift
+    /// away from it.
+    ///
+    /// The spawned loop holds only a [`Weak`] back-reference, so a live
+    /// connection never keeps a `RouterInner` (and therefore the bus
+    /// directory) alive past the last user-held `Router`/`Endpoint` handle.
+    fn adopt_connection(
+        self: &Arc<Self>,
+        conn: Arc<UnixSeqpacket>,
+        handler: Arc<dyn Handler>,
+    ) -> EndpointId {
+        let id = self.next_endpoint_id();
+        let pending = Arc::new(Mutex::new(HashMap::new()));
+        let (liveness, alive_rx) = Liveness::new();
+
+        self.bus_conns.lock().expect("bus_conns lock").insert(
+            id,
+            BusConn {
+                conn: Arc::clone(&conn),
+                pending: Arc::clone(&pending),
+                tag_ctr: Arc::new(AtomicU32::new(1)),
+                alive: alive_rx,
+            },
+        );
+
+        tokio::spawn(run_bus_connection(ConnTask {
+            id,
+            conn,
+            handler,
+            pending,
+            liveness,
+            router: Arc::downgrade(self),
+        }));
+        id
+    }
+
+    /// Remove a connection from the route table (F8). Best-effort and
+    /// idempotent: called by [`run_bus_connection`] when the connection
+    /// ends, by [`Endpoint::drop`] for the connections it accepted, and by
+    /// [`Router::disconnect`].
+    fn evict_connection(&self, id: EndpointId) {
+        self.bus_conns.lock().expect("bus_conns lock").remove(&id);
+    }
+
     pub(crate) fn remote_provider(&self) -> Option<Arc<dyn RemoteTransport>> {
         self.remote.read().expect("remote lock").clone()
     }
@@ -544,9 +706,12 @@ impl RouterInner {
 }
 
 /// Every connection currently accepted on one endpoint's local-bus socket,
-/// held weakly so [`Endpoint::drop`] can shut each one down (forcing a real
-/// EOF on the peer) without keeping them alive itself.
-type ConnList = Arc<Mutex<Vec<std::sync::Weak<UnixSeqpacket>>>>;
+/// as `(id, weak socket)`: held weakly so [`Endpoint::drop`] can shut each
+/// one down (forcing a real EOF on the peer) without keeping them alive
+/// itself, and carrying the [`EndpointId`] so that same drop can evict each
+/// from `bus_conns` synchronously (F8) instead of waiting for the
+/// connection loop to notice the shutdown.
+type ConnList = Arc<Mutex<Vec<(EndpointId, Weak<UnixSeqpacket>)>>>;
 
 /// An RAII handle to one registered [`Handler`]. Dropping it unregisters
 /// the handler, aborts its dispatch task and accept loop, stops accepting
@@ -590,7 +755,12 @@ impl std::ops::Drop for Endpoint {
             .lock()
             .expect("exposed lock")
             .remove(&self.id);
-        for weak in self.connections.lock().expect("connections lock").drain(..) {
+        for (conn_id, weak) in self.connections.lock().expect("connections lock").drain(..) {
+            // Evict first, then shut down: the route table must not hand
+            // out a `Messenger` for a connection this drop has already
+            // condemned, even for the instant before its loop notices the
+            // EOF (F8).
+            self.router.evict_connection(conn_id);
             if let Some(conn) = weak.upgrade() {
                 let _ = conn.shutdown(std::net::Shutdown::Both);
             }
@@ -644,19 +814,21 @@ impl InboundSink {
     ///    `Delivery`, `tag != 0` must not be. A violation on `tag != 0`
     ///    gets a synthesized `RError(MALFORMED_ENVELOPE)` back; on
     ///    `tag == 0` it is logged and dropped.
-    /// 2. If `tag != 0` and a `Messenger::request` *this router* issued
-    ///    through `RemoteTransport` is still pending on that tag: only a
-    ///    **terminal** body (`is_terminal_reply()`) resolves it (§1c(ii))
-    ///    — a non-terminal body on a pending tag is itself a grammar
-    ///    violation from the peer and is logged and dropped, *not*
-    ///    silently treated as the reply.
-    /// 3. A terminal body (`R*`/`RError`) that didn't match anything
+    /// 2. Classify by direction *before* consulting `pending`: only a
+    ///    **terminal** body (`is_terminal_reply()`, i.e. `R*`/`RError`) is
+    ///    a reply to something this router originated, so only a terminal
+    ///    body is ever correlated against the remote pending map (§1c(ii)
+    ///    — strengthened, since a non-terminal body can now never resolve a
+    ///    pending tag by any path). A terminal body that matched nothing
     ///    pending is an orphaned reply — logged and dropped, never
-    ///    dispatched to a handler as if it were a fresh request.
-    /// 4. A `DSessionRevoked` push (arm 105) is intercepted rather than
+    ///    dispatched to a handler as if it were a fresh request. A
+    ///    remote-originated `T*` is *not* a collision even if its tag
+    ///    equals one we have outstanding: it is in the peer's namespace and
+    ///    is dispatched normally.
+    /// 3. A `DSessionRevoked` push (arm 105) is intercepted rather than
     ///    forwarded: marks the remote transport dead and fires every
     ///    remote-target `Messenger`'s [`DeathNotification`].
-    /// 5. Otherwise this is a fresh, remote-originated `T*`/`D*` aimed at
+    /// 4. Otherwise this is a fresh, remote-originated `T*`/`D*` aimed at
     ///    `target`. **The capability gate**: if `target` hasn't been
     ///    `expose_to_remote`'d, or isn't a registered endpoint at all,
     ///    the two cases are indistinguishable on the wire (§1c(iii)) — an
@@ -664,6 +836,16 @@ impl InboundSink {
     ///    endpoints exist by telling "hidden" apart from "absent". If
     ///    exposed and registered, dispatches to `target`'s handler with
     ///    `Origin::Remote`.
+    ///
+    /// **The provider must be able to have more than one `push` in
+    /// flight.** `push` awaits the target handler, and since the
+    /// server-originate-to-peer ruling that handler is allowed to
+    /// originate — including a remote `T*` whose `R*` can only arrive
+    /// through a *different* `push` call. A provider that serialized every
+    /// inbound frame onto one task would deadlock exactly as
+    /// [`run_bus_connection`]'s read loop used to. The local-bus side is
+    /// structurally protected by [`bus_dispatch_loop`]; off-box, this is
+    /// the provider's half of the seam contract.
     pub async fn push(
         &self,
         target: EndpointId,
@@ -691,35 +873,23 @@ impl InboundSink {
             return Ok(None);
         }
 
-        if tag != 0 {
-            let matched_terminal = {
-                let pending = self.inner.pending.lock().expect("pending lock");
-                pending.get(&tag).map(|_| body.is_terminal_reply())
-            };
-            match matched_terminal {
-                Some(true) => {
-                    if let Some(tx) = self.inner.take_pending(tag) {
-                        let _ = tx.send(body);
-                    }
-                    return Ok(None);
+        // Direction first, `pending` second — identical to the local-bus
+        // loop, and for the same reason: an off-box peer originates in its
+        // own tag namespace, so a remote-originated `T*` must not be
+        // swallowed just because this router happens to have an outstanding
+        // remote request on the same integer.
+        if body.is_terminal_reply() {
+            match self.inner.take_pending(tag) {
+                Some(tx) => {
+                    let _ = tx.send(body);
                 }
-                Some(false) => {
-                    tracing::warn!(
+                None => {
+                    tracing::debug!(
                         tag,
-                        "message-kit: non-terminal body on a pending remote tag; grammar \
-                         violation, dropped"
+                        "message-kit: terminal reply with no matching pending request; dropped"
                     );
-                    return Ok(None);
                 }
-                None => {}
             }
-        }
-
-        if matches!(body.kind(), Kind::Response | Kind::Error) {
-            tracing::debug!(
-                tag,
-                "message-kit: terminal reply with no matching pending request; dropped"
-            );
             return Ok(None);
         }
 
@@ -831,24 +1001,45 @@ async fn local_dispatch_loop(
 
 /// Accept loop for one registered endpoint's local-bus socket — spawned
 /// once by [`Router::register`], aborted when its [`Endpoint`] drops (which
-/// also shuts down every connection recorded in `connections`).
+/// also evicts and shuts down every connection recorded in `connections`).
+///
+/// Each accepted connection goes through [`RouterInner::adopt_connection`],
+/// the same function [`Router::dial_local`] uses — so it is allocated an
+/// [`EndpointId`], registered in `bus_conns`, and reachable via
+/// `Router::messenger(Address::Endpoint(id))`. That is what lets a
+/// registered [`Handler`] originate a `T*` or a later `D*` back to the peer
+/// that connected to it (see the module doc, "A connection is addressable
+/// from both ends"). The handler learns the id from
+/// [`crate::origin::Origin::Local`]'s `peer` field.
+///
+/// Holds only a [`Weak`] router reference: if every user-held
+/// `Router`/`Endpoint` handle is gone the loop stops adopting rather than
+/// keeping the router alive.
 async fn accept_loop(
     mut listener: UnixSeqpacketListener,
     handler: Arc<dyn Handler>,
     connections: ConnList,
+    router: Weak<RouterInner>,
 ) {
     loop {
         match listener.accept().await {
             Ok(conn) => {
+                let Some(router) = router.upgrade() else {
+                    tracing::debug!(
+                        "message-kit: router dropped while accepting; stopping listener"
+                    );
+                    break;
+                };
                 let conn = Arc::new(conn);
-                connections
-                    .lock()
-                    .expect("connections lock")
-                    .push(Arc::downgrade(&conn));
-                let handler = Arc::clone(&handler);
-                let pending = Arc::new(Mutex::new(HashMap::new()));
-                let (liveness, _alive_rx) = Liveness::new();
-                tokio::spawn(run_bus_connection(conn, handler, pending, liveness));
+                let weak_conn = Arc::downgrade(&conn);
+                let id = router.adopt_connection(conn, Arc::clone(&handler));
+                let mut recorded = connections.lock().expect("connections lock");
+                // Drop entries for connections that have already died, so a
+                // long-lived endpoint serving many short-lived clients does
+                // not accumulate them (F8, same spirit as `bus_conns`
+                // eviction).
+                recorded.retain(|(_, weak)| weak.strong_count() > 0);
+                recorded.push((id, weak_conn));
             }
             Err(error) => {
                 tracing::warn!(%error, "message-kit: local bus accept failed; stopping listener");
@@ -858,40 +1049,93 @@ async fn accept_loop(
     }
 }
 
-/// The one connection loop shared by both sides of the local bus
-/// (messaging-architect review §1b(ii)): an accepted connection
-/// ([`accept_loop`]) and a dialed connection ([`Router::dial_local`]) are
-/// served identically. Resolves `Origin::Local` from `SO_PEERCRED`, then
-/// for every inbound `Envelope`:
-///
-/// 1. rejects a tag/kind grammar violation (replying with
-///    `RError(MALFORMED_ENVELOPE)` on `tag != 0`, dropping on `tag == 0`);
-/// 2. resolves `pending` if the tag correlates to a request *we* sent
-///    over this connection and the body is terminal (§1c(ii)) — a
-///    non-terminal body on a pending tag is logged and dropped instead;
-/// 3. drops an orphaned terminal reply that matched nothing pending;
-/// 4. otherwise dispatches a fresh `T*`/`D*` to `handler`, replying on the
-///    same tag for a `T*`.
-///
-/// Ends on EOF, a transport/decode error, or the owning [`Endpoint`]'s
-/// `Drop` shutting the connection down.
-async fn run_bus_connection(
+/// Everything one [`run_bus_connection`] task owns. A struct rather than
+/// six positional arguments purely for readability at the two call sites.
+struct ConnTask {
+    id: EndpointId,
     conn: Arc<UnixSeqpacket>,
     handler: Arc<dyn Handler>,
     pending: Arc<Mutex<HashMap<u32, oneshot::Sender<Body>>>>,
     liveness: Liveness,
-) {
+    router: Weak<RouterInner>,
+}
+
+/// The one connection loop shared by both sides of the local bus
+/// (messaging-architect review §1b(ii)): an accepted connection
+/// ([`accept_loop`]) and a dialed connection ([`Router::dial_local`]) are
+/// served identically, both having been created by the one
+/// [`RouterInner::adopt_connection`]. Resolves `Origin::Local` from
+/// `SO_PEERCRED` — carrying this connection's own [`EndpointId`] as the
+/// handler's back-channel `peer` — then for every inbound `Envelope`:
+///
+/// 1. rejects a tag/kind grammar violation (replying with
+///    `RError(MALFORMED_ENVELOPE)` on `tag != 0`, dropping on `tag == 0`);
+/// 2. **classifies by direction before touching `pending`** (see the module
+///    doc, "Tag namespaces are per-connection per direction"): only an
+///    `R*`/`RError` is a reply to something we originated, so only a
+///    terminal body is ever correlated against `pending`. A terminal body
+///    matching nothing pending is an orphan — logged and dropped, never
+///    dispatched as if it were a fresh request;
+/// 3. a `T*`/`D*` was originated by the peer, in the peer's own tag
+///    namespace, so it is **enqueued** onto this connection's dispatch
+///    mailbox regardless of what we happen to have outstanding on that
+///    same integer. [`bus_dispatch_loop`] drains that mailbox, runs the
+///    handler, and writes the `T*`'s one terminal reply back on the same
+///    tag.
+///
+/// **The read loop never awaits `handle()`.** It used to, and that made
+/// the newly-granted ability to originate from a handler unusable: a
+/// handler that issued a `T*` back over the same connection and awaited
+/// its `R*` blocked the very loop that had to read that `R*` — the Win32
+/// `SendMessage` deadlock this protocol exists to reject, reappearing one
+/// level down from where review §1f (Amendment A4) fixed it for the
+/// in-process path. Same fix, same shape: a mailbox plus a dedicated
+/// dispatch task. Ordering stays per-sender FIFO (one sequential drain per
+/// connection), never stronger.
+///
+/// Ends on EOF, a transport/decode error, a [`Router::disconnect`], or the
+/// owning [`Endpoint`]'s `Drop` shutting the connection down — and on the
+/// way out kills liveness and evicts itself from the route table (F8), so
+/// both ends of the bus reclaim through this one path. The dispatch task
+/// is left to drain what it already received rather than aborted: those
+/// frames genuinely arrived before the connection died.
+async fn run_bus_connection(task: ConnTask) {
+    let ConnTask {
+        id,
+        conn,
+        handler,
+        pending,
+        liveness,
+        router,
+    } = task;
+
+    let evict = || {
+        if let Some(router) = router.upgrade() {
+            router.evict_connection(id);
+        }
+    };
+
     let origin = match conn.peer_cred() {
-        Ok(cred) => Origin::Local {
-            uid: cred.uid(),
-            pid: cred.pid(),
-        },
+        Ok(cred) => Origin::local_peer(cred.uid(), cred.pid(), id),
         Err(error) => {
             tracing::warn!(%error, "message-kit: SO_PEERCRED failed; dropping connection");
             liveness.kill();
+            evict();
             return;
         }
     };
+
+    // The peer-originated dispatch mailbox. The read loop only ever
+    // *enqueues* here; `bus_dispatch_loop` is what awaits the handler, so
+    // a handler is free to originate over this same connection and await
+    // its reply without blocking the reader that has to deliver it.
+    let (dispatch_tx, dispatch_rx) = mpsc::unbounded_channel::<Envelope>();
+    tokio::spawn(bus_dispatch_loop(
+        Arc::clone(&conn),
+        Arc::clone(&handler),
+        origin,
+        dispatch_rx,
+    ));
 
     let mut buf = vec![0u8; MAX_ENVELOPE_BYTES];
     loop {
@@ -940,54 +1184,75 @@ async fn run_bus_connection(
             continue;
         }
 
-        if tag != 0 {
-            let matched_terminal = {
-                let guard = pending.lock().expect("pending lock");
-                guard.get(&tag).map(|_| body.is_terminal_reply())
-            };
-            match matched_terminal {
-                Some(true) => {
-                    if let Some(tx) = pending.lock().expect("pending lock").remove(&tag) {
-                        let _ = tx.send(body);
-                    }
-                    continue;
+        // Direction first, `pending` second. A terminal body (`R*`/
+        // `RError`) is a reply to something *we* originated, so its tag is
+        // in *our* namespace; anything else was originated by the peer, in
+        // the peer's namespace, and must never be matched against
+        // `pending` — see the module doc, "Tag namespaces are
+        // per-connection per direction".
+        if body.is_terminal_reply() {
+            match pending.lock().expect("pending lock").remove(&tag) {
+                Some(tx) => {
+                    let _ = tx.send(body);
                 }
-                Some(false) => {
-                    tracing::warn!(
+                None => {
+                    tracing::debug!(
                         tag,
-                        "message-kit: non-terminal body on a pending tag; grammar violation, \
-                         dropped"
+                        "message-kit: terminal reply with no matching pending request; dropped"
                     );
-                    continue;
                 }
-                None => {}
             }
-        }
-
-        if matches!(body.kind(), Kind::Response | Kind::Error) {
-            tracing::debug!(
-                tag,
-                "message-kit: terminal reply with no matching pending request; dropped"
-            );
             continue;
         }
 
-        let is_request = body.kind() == Kind::Request;
-        let reply = handler
-            .handle(
-                Envelope {
-                    tag,
-                    body: Some(body),
-                },
-                origin,
-            )
-            .await;
+        // Peer-originated `T*`/`D*`: hand it to the dispatch task and go
+        // straight back to reading.
+        if dispatch_tx
+            .send(Envelope {
+                tag,
+                body: Some(body),
+            })
+            .is_err()
+        {
+            tracing::warn!("message-kit: bus dispatch task ended; closing connection");
+            break;
+        }
+    }
+    liveness.kill();
+    evict();
+}
+
+/// Drain one local-bus connection's peer-originated dispatch mailbox,
+/// running its [`Handler`] sequentially and writing each `T*`'s one
+/// terminal reply back on the same tag. The bus counterpart to
+/// [`local_dispatch_loop`], and the reason [`run_bus_connection`]'s read
+/// loop never awaits a handler (see that function's doc).
+///
+/// Sequential by construction: per-sender FIFO is the ordering guarantee
+/// one `SOCK_SEQPACKET` connection gives, and spawning per frame would
+/// silently offer something stronger-looking and weaker in practice.
+/// Ends when the read loop drops its sender, or when a reply cannot be
+/// written.
+async fn bus_dispatch_loop(
+    conn: Arc<UnixSeqpacket>,
+    handler: Arc<dyn Handler>,
+    origin: Origin,
+    mut mailbox: mpsc::UnboundedReceiver<Envelope>,
+) {
+    while let Some(envelope) = mailbox.recv().await {
+        let tag = envelope.tag;
+        let is_request = envelope
+            .body
+            .as_ref()
+            .map(|b| b.kind() == Kind::Request)
+            .unwrap_or(false);
+
+        let reply = handler.handle(envelope, origin).await;
 
         if is_request {
-            let reply_body = reply.unwrap_or_else(missing_reply_error);
             let out = Envelope {
                 tag,
-                body: Some(reply_body),
+                body: Some(reply.unwrap_or_else(missing_reply_error)),
             };
             match encode(&out) {
                 Ok(bytes) => {
@@ -1004,7 +1269,6 @@ async fn run_bus_connection(
         // A Delivery's reply (if any) is ignored — deliveries never
         // expect one.
     }
-    liveness.kill();
 }
 
 #[cfg(test)]
