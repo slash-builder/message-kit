@@ -10,6 +10,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Vendored-schema drift gate.** `scripts/check-vendored-proto.sh`
+  (offline sha256 pin check, wired into the Jenkinsfile's `Build & Test`
+  stage ahead of cargo, plus `make proto-check`) and
+  `tests/vendored_proto_pin.rs` (the same check from `cargo test`, so
+  `make test` catches it without CI). message-kit is a **conforming
+  implementation** of the canonical `quickring.v1` schema, not its owner
+  (ADR-0002); a hand-edited vendored `.proto` now fails loudly with the
+  re-vendor procedure in the failure text instead of silently changing
+  generated types. `scripts/check-vendored-proto.sh --remote` additionally
+  reports whether canonical HEAD has moved ahead of the pin — informational,
+  never a failure, because a pinned vendor is the point.
+
 - **A local-bus connection is now addressable from both ends.** Every
   connection *accepted* on a registered `Endpoint`'s socket is allocated an
   `EndpointId` and registered in the route table, exactly as a dialed one
@@ -53,6 +65,32 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Re-vendored the canonical schema from its new home,
+  `slash-builder/hearth` @ `935712a`** (sha256 `ea45cdd9…`, was
+  `007babb2…`). The canonical schema moved out of `quickring/quickring.me`
+  on 2026-08-22 (`quickring.me@53bf891`) — that repo's `main` no longer has
+  a `proto/` directory, so every pointer at it, including ADR-0002's own
+  text and `fabric-kit`'s `proto/VENDORED.md`, is stale. Two upstream
+  changes came with the re-vendor, **neither of which moves a byte any
+  conforming implementation emits today** (proved by the golden-vector
+  suite):
+  - `RVersion.server_version` (field 4) now carries its **ratified**
+    normative text: diagnostic only, MUST NOT drive protocol behavior
+    (only `version`, field 1, governs negotiation), unauthenticated so no
+    trust decision may rest on it, empty renders as "unknown" and never as
+    malformed, opaque display string (RECOMMENDED `"<semver>+<shortsha>"`,
+    SHOULD stay ≤ 64 bytes). The field itself already existed in the old
+    pin; the ratification is what was missing.
+  - `TSubscribe.since_ms` (field 2) is now `reserved` (QR-134): a
+    subscription is **always forward-only**, and catch-up across a gap is
+    `TCatchUp`'s job and `TCatchUp`'s alone — one catch-up path, not two.
+    No message-kit code referenced it. `TCatchUp.since_ms`, a different
+    message, is untouched.
+
+  message-kit and `fabric-kit` are consequently no longer byte-identical to
+  each other; message-kit is now the copy that matches canonical, and
+  `fabric-kit`'s copy disappears when it re-bases onto published
+  message-kit (QR-13). See `proto/VENDORED.md`.
 - **Breaking (pre-1.0, unreleased):** `Origin::Local` gained a
   `peer: Option<EndpointId>` field — the handler's addressable back-channel
   to the sender. `Some(id)` for anything that arrived over a real local-bus

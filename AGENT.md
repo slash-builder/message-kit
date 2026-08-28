@@ -69,8 +69,8 @@ still owes (the runtime slice, not yet implemented).
 **In scope:**
 
 - `proto/quickring/v1/quickring.proto` — the vendored canonical envelope +
-  full message set (byte-identical to `fabric-kit`'s copy; see
-  `proto/VENDORED.md`).
+  full message set: a pinned copy of `slash-builder/hearth`'s canonical
+  schema (see `proto/VENDORED.md` for provenance and the drift gate).
 - Generated bindings for the envelope (`build.rs` via `protox` +
   `prost-build`), plus the hand-written `Kind` classifier and
   `encode`/`decode` codec (`src/envelope.rs`, `src/codec.rs`) — **done**.
@@ -111,7 +111,9 @@ message-kit/
 ├── proto/
 │   ├── VENDORED.md          — vendor provenance + refresh procedure
 │   └── quickring/v1/
-│       └── quickring.proto  — vendored canonical schema, byte-identical to fabric-kit's
+│       ├── quickring.proto        — vendored canonical schema (pinned copy of
+│       │                            slash-builder/hearth's, per ADR-0002)
+│       └── quickring.proto.sha256 — the pin, enforced by CI + cargo test
 ├── build.rs                 — protox + prost-build hook
 ├── src/
 │   ├── lib.rs         — public API: Envelope, Body, RError, ErrorCode, Kind,

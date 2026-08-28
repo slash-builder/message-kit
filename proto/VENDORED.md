@@ -1,47 +1,120 @@
 # Vendored protocol schema
 
 `proto/quickring/v1/quickring.proto` here is a **pinned, byte-identical
-vendored copy** of the canonical Quickring wire standard. It is **not**
-edited in this repo — see `docs/message-kit-interface-spec` (the
-messaging-architect's lockable interface spec) and
-`quickring/fabric-kit/docs/adr/0002-quickring-as-self-contained-open-standard.md`
-(ADR-0002): Quickring is a self-contained open standard; every
-implementation vendors a pinned copy and generates its own bindings rather
-than depending on another implementation's crate.
+vendored copy** of the canonical Hearth / Quickring wire schema. It is
+**not** edited in this repo.
 
-- **Immediate source (this vendor):** `quickring/fabric-kit`
-  `proto/quickring/v1/quickring.proto`
-- **Source repo commit:** `fa83cad6ad1ecc6b62423abdfdfd074e70e4d494`
-  (last commit touching that file in `fabric-kit`, as of this vendor)
-- **`fabric-kit` HEAD at vendor time:** `2d11804e1b461ab44929306b14d21f4462d7c202`
-- **File SHA-256:** `007babb2c2683bed7a276616e3d8057e27d38a2e7070dfdd9a4a5ea3808826de`
-- **Vendored:** 2026-08-25
-- **Package:** `quickring.v1` — deliberately **not** renamed to
-  `messagekit.v1`. Per the interface spec §5 (QR-33), the package name
-  and Rust module path are source-only (not on the wire) but the rename is
-  a coordinated wire break sequenced by the messaging-architect alongside
-  the `WIRE_PROTOCOL` string and WS subprotocol id — not something this
-  repo does unilaterally.
+Per ADR-0002 (`quickring/fabric-kit/docs/adr/0002-quickring-as-self-contained-open-standard.md`),
+the protocol is a self-contained open standard: no implementation owns the
+schema, every implementation vendors a pinned copy and generates its own
+bindings. message-kit implements the **base layer** (Envelope, tag
+correlation, the T/R/D grammar, `RError`, addressing, the local transport,
+the remote-transport seam) — see `docs/messagekit-protocol.md`. The
+**fabric layer** (sessions, pub/sub, pairing, presence, catch-up, roster) is
+Hearth's, implemented by `fabric-kit` and the hub. Both generate from this
+one file; nothing here reduces, renumbers, or extends the oneof.
+
+## Provenance — current pin
+
+| | |
+|---|---|
+| **Canonical repo** | `slash-builder/hearth` (public) |
+| **Canonical path** | `proto/quickring/v1/quickring.proto` |
+| **Canonical commit** | `935712a60ba1e0f389aefb182f229b065e9c97d5` |
+| **File SHA-256** | `ea45cdd9aa02236da4095c40591a9b47cc53a36fe82c2a1f37d9ce8b84384833` |
+| **Vendored** | 2026-08-28 (messaging-architect) |
+| **Companion prose spec** | `slash-builder/hearth` `docs/protocol.md` (fabric semantics), `docs/messagekit-protocol.md` in this repo (base semantics) |
+
+The hash is recorded machine-readably in
+`proto/quickring/v1/quickring.proto.sha256` and enforced two ways — see
+"Drift gate" below.
+
+> **The canonical home moved on 2026-08-22.** It was
+> `quickring/quickring.me` `proto/quickring/v1/quickring.proto`; it is now
+> `slash-builder/hearth`, extracted in `quickring.me@53bf891` ("Move
+> Hearth's spec to slash-builder/hearth") because a protocol meant to be
+> independently implementable should not live inside the consumer
+> marketing site's repo. `quickring.me`'s `main` no longer contains a
+> `proto/` directory at all. Any doc, agent charter, or script still
+> pointing at `quickring.me` for the schema is stale — including
+> ADR-0002's own text and `fabric-kit`'s `proto/VENDORED.md`.
+
+**Package name.** Still `quickring.v1`, deliberately not renamed to a
+Hearth name. Per the interface spec §5 (QR-33) the package name and the
+generated Rust module path are source-only (not on the wire), but the
+rename is a **coordinated wire break** sequenced by the messaging-architect
+alongside the `WIRE_PROTOCOL` string and the WebSocket subprotocol id — not
+something this repo does unilaterally, and explicitly **not** folded into
+the kit-extraction push (see the 2026-08-28 extraction-plan ruling).
+
+## What this pin picked up (2026-08-28 re-vendor)
+
+The previous pin (`007babb2…`, vendored 2026-08-25 from `fabric-kit`'s own
+copy) was two canonical commits behind. The re-vendor brings in:
+
+1. **`RVersion.server_version` (field 4) — the ratified text.** The field
+   number and shape were already present; what was missing was the
+   messaging-architect's ratification, which is carried in the comment and
+   is normative: `server_version` is **diagnostic only**. It MUST NOT drive
+   protocol behavior; only `version` (field 1) governs negotiation. It is
+   unauthenticated — not covered by any signed data — so no trust decision
+   may be taken from it. Empty renders as "unknown", never as malformed.
+   Opaque display string, RECOMMENDED `"<semver>+<shortsha>"`, SHOULD stay
+   ≤ 64 bytes. (Canonical `quickring.me@c043871`, PR #13.)
+2. **`TSubscribe.since_ms` (field 2) is now `reserved` (QR-134).** A
+   subscription is **always forward-only**; catch-up across a gap is
+   `TCatchUp`'s job and `TCatchUp`'s alone — one catch-up path, not two.
+   The field number and name are reserved so protoc enforces it. No
+   message-kit code referenced `since_ms`; `TCatchUp.since_ms` (a different
+   message) is untouched and remains the catch-up cursor.
+
+Neither change alters any byte a conforming implementation emits today
+(`since_ms` was optional and unset in every producer), which is why this
+re-vendor is not a wire break. The golden-vector suite proves it.
+
+## Known divergence between vendored copies (2026-08-28)
+
+`quickring/fabric-kit` still pins `007babb2…` — the pre-`server_version`
+copy. message-kit and fabric-kit are therefore **no longer byte-identical
+to each other**, and that is *correct*: message-kit is now the one that
+matches canonical. fabric-kit's copy disappears entirely when it re-bases
+onto published message-kit (QR-13, the gated fabric-kit extraction), so the
+resolution is "fabric-kit stops vendoring", not "message-kit reverts".
+`fabric-kit`'s one use of the retired field is `src/client.rs`'s
+`since_ms: None` on `TSubscribe`, which is a one-line deletion at re-base
+time.
+
+## Drift gate
+
+Two mechanisms, deliberately:
+
+- **`scripts/check-vendored-proto.sh`** — offline sha256 pin check. Wired
+  into the Jenkinsfile's `Build & Test` stage *before* cargo runs, so a
+  hand-edited vendored schema fails CI immediately with an explanation
+  rather than silently changing generated types.
+- **`tests/vendored_proto_pin.rs`** — the same check from `cargo test`, so
+  `make test` catches it locally without depending on CI, and so the pin
+  travels with the test suite.
+
+`scripts/check-vendored-proto.sh --remote` additionally fetches canonical
+`main` and reports whether the pin is behind, printing the diff. Being
+behind is **not** a failure — a pinned vendor is the point.
 
 ## Refreshing the copy
 
-Pull from a tagged/pinned `fabric-kit` ref (this vendor came from
-`fabric-kit`'s own vendored copy, itself pulled from `quickring/quickring.me`
-per `fabric-kit/proto/VENDORED.md` — see that file for the ultimate upstream
-provenance and its own deviation notes):
-
 ```sh
 # from the message-kit repo root
-cp ../fabric-kit/proto/quickring/v1/quickring.proto \
-   proto/quickring/v1/quickring.proto
-diff ../fabric-kit/proto/quickring/v1/quickring.proto \
-   proto/quickring/v1/quickring.proto   # must be empty — byte-identical
-cargo build   # regenerates Rust bindings via build.rs (protox + prost-build)
+scripts/check-vendored-proto.sh --remote        # see what changed upstream
+curl -fsSL https://raw.githubusercontent.com/slash-builder/hearth/main/proto/quickring/v1/quickring.proto \
+  -o proto/quickring/v1/quickring.proto
+sha256sum proto/quickring/v1/quickring.proto \
+  | sed 's# .*# proto/quickring/v1/quickring.proto#' \
+  > proto/quickring/v1/quickring.proto.sha256
+cargo build                                     # regenerate via protox + prost-build
+cargo test                                      # golden vectors MUST still pass
 ```
 
-If the copy diverges from `fabric-kit`'s, that is a bug — reconcile to
-the canonical schema, never fork it here. message-kit implements the base
-layer (Envelope, tag correlation, T/R/D grammar, RError, addressing) of this
-one shared schema; the fabric layer (sessions, pub/sub, pairing, presence,
-catch-up) is `fabric-kit`'s / the Quickring hub's to interpret. Both sides
-generate from the same file — nothing here reduces or renumbers the oneof.
+Then update this file's provenance table, add a CHANGELOG entry, and — if
+any golden byte moved — stop: **that is a wire change**, and it needs the
+messaging-architect's ruling and a coordinated bump, not a re-vendor
+commit.

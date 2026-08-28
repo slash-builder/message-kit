@@ -333,11 +333,18 @@ pub(crate) fn malformed_envelope_error() -> Body {
 /// TODO(QR): swap for `ErrorCode::EndpointUnreachable` (value 14) once it
 /// lands in the canonical schema. The vocabulary ruling itself is
 /// **done** (ratified 2026-08-26) — what's pending is the v1 tag /
-/// canonical-schema resolution: `quickring/quickring.me` must add the
-/// value first (message-kit is a conforming implementation, not the
-/// schema owner, per ADR-0002), then `fabric-kit`/`hub` re-vendor, then
-/// this repo re-vendors and bumps `proto/VENDORED.md`. Only this line
-/// changes when that lands.
+/// canonical-schema resolution: the canonical schema must add the value
+/// first (message-kit is a conforming implementation, not the schema
+/// owner, per ADR-0002), then `fabric-kit`/`hub` re-vendor, then this repo
+/// re-vendors and bumps `proto/VENDORED.md`. Only this line changes when
+/// that lands.
+///
+/// **Canonical home moved 2026-08-22**: it is `slash-builder/hearth`
+/// `proto/quickring/v1/quickring.proto`, not `quickring/quickring.me` —
+/// that repo's `main` no longer has a `proto/` directory at all. Verified
+/// against canonical `935712a` during the 2026-08-28 re-vendor: the
+/// `ErrorCode` enum's Protocol band is still `10..=13`, so 14 is free and
+/// this stopgap is still live.
 const UNROUTABLE_TARGET_CODE: ErrorCode = ErrorCode::TemporarilyUnavailable;
 
 /// The terminal `RError` the router synthesizes for a `T*` aimed at an

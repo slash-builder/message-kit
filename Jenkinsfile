@@ -39,6 +39,11 @@ pipeline {
       steps {
         sh '''
           apt-get update -qq && apt-get install -y -qq protobuf-compiler
+          # Vendored-schema drift gate (ADR-0002): message-kit vendors a
+          # PINNED copy of the canonical quickring.v1 schema and does not
+          # own it. Runs before cargo so a hand-edited .proto fails with an
+          # explanation instead of silently changing generated types.
+          sh scripts/check-vendored-proto.sh
           rustup component add rustfmt clippy
           cargo fmt --check
           cargo clippy --all-targets -- -D warnings

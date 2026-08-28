@@ -47,3 +47,7 @@ async-trait = "0.1"
 [dev-dependencies]
 tokio = { version = "1", features = ["full", "test-util"] }
 pretty_assertions = "1.4"
+# Test-only: the vendored-schema pin check (tests/vendored_proto_pin.rs),
+# so `cargo test` enforces the same drift gate CI does. Deliberately a
+# dev-dependency — nothing in the shipped crate hashes anything.
+sha2 = "0.10"
