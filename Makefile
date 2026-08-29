@@ -1,16 +1,24 @@
-.PHONY: all build lint test fmt check publish help
+.PHONY: all build lint test fmt check publish help proto-check proto-check-remote
 
 help:
 	@echo "message-kit — make targets (requires protoc on PATH for protobuf builds)"
-	@echo "  all      — build + lint + test"
+	@echo "  all      — proto-check + build + lint + test"
 	@echo "  build    — cargo build"
 	@echo "  lint     — cargo fmt --check + cargo clippy"
 	@echo "  test     — cargo test"
+	@echo "  proto-check        — verify the vendored schema matches its sha256 pin"
+	@echo "  proto-check-remote — also report whether canonical HEAD moved ahead"
 	@echo "  fmt      — cargo fmt --all"
 	@echo "  check    — cargo check"
 	@echo "  publish  — cargo publish (DRY_RUN=1 default; DRY_RUN=0 to push)"
 
-all: build lint test
+all: proto-check build lint test
+
+proto-check:
+	sh scripts/check-vendored-proto.sh
+
+proto-check-remote:
+	sh scripts/check-vendored-proto.sh --remote
 
 build:
 	cargo build
