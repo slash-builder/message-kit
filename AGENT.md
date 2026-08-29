@@ -174,8 +174,16 @@ left in place as a devops-owned cleanup, not touched here).
 
 - Workspace: `WORKSPACE.md` — "Kits and Products"
 - Kit-model lock: `softsurve/sol/weekly/2026-05-kit-model-lock.md`
-- DeviceNix↔Quickring boundary:
-  `devicenix/core/docs/os-messaging-architecture.md`
+- Base wire contract: `docs/messagekit-protocol.md` (this repo)
+- Canonical schema + fabric spec: `slash-builder/hearth`
+  (`proto/quickring/v1/quickring.proto`, `docs/protocol.md`,
+  `docs/encryption.md`) — moved there 2026-08-22 from `quickring/quickring.me`
+- OS↔Quickring boundary narrative: formerly
+  `devicenix/core/docs/os-messaging-architecture.md`. **That repo is gone**
+  (DeviceNix retired into BenixOS / SlashBuilder 2026-08-22) and the document
+  has not been re-homed — the pointer is dead, not relocated. The locked
+  decisions it carried are summarized in this file and in
+  `dlockamy/context/projects/quickring.md`.
 - Jira epic: **DEV-1** (messagekit)
 - Quickring side: **QR-13** (Current = messagekit remote-transport
   provider), **QR-14** (protocol re-base), **QR-15** (daemon
