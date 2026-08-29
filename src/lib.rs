@@ -34,9 +34,77 @@
 //! that module's doc for why it exists and why it isn't a blanket
 //! re-export.
 //!
-//! See `AGENT.md` and `softsurve/sol/weekly/2026-05-kit-model-lock.md`.
+//! See `AGENT.md`, `docs/messagekit-protocol.md` (the base wire contract),
+//! and `softsurve/sol/weekly/2026-05-kit-model-lock.md`.
+//!
+//! # 🔒 The v0.1 frozen surface
+//!
+//! **Everything re-exported below, plus the [`messages`] façade module, is
+//! FROZEN as of 2026-08-28** (see `CHANGELOG.md`, "Frozen — interface lock").
+//! This is the block the kit-model lock bar governs: a change to it is a
+//! change to a published contract, not an implementation detail.
+//!
+//! ## What is in the freeze
+//!
+//! | | |
+//! |---|---|
+//! | wire types + codec | [`Envelope`], [`Body`], [`RError`], [`ErrorCode`], [`Kind`], [`encode`], [`decode`], [`MAX_ENVELOPE_BYTES`], [`WIRE_PROTOCOL`] |
+//! | payload façade | the [`messages`] module, hand-listed (see its doc) |
+//! | runtime | [`Router`], [`Endpoint`], [`Messenger`], [`Handler`], [`Origin`], [`Address`], [`EndpointId`], [`DeathNotification`], [`MessageError`] |
+//! | local transport | the `AF_UNIX SOCK_SEQPACKET` bus behind [`Router::register`] / [`Router::dial_local`] |
+//! | remote seam | [`RemoteTransport`] (the **trait only**) and [`Router::remote_inbound`] → [`InboundSink`], plus the capability gate ([`Router::expose_to_remote`] / [`Router::hide_from_remote`]) |
+//!
+//! **Behavior is frozen alongside shape**, not just signatures. In
+//! particular: the `tag == 0 ⟺ Kind::Delivery` biconditional is enforced on
+//! every trust-crossing path; one `T*` receives exactly one terminal reply,
+//! with a synthesized `RError` rather than a hang; tag namespaces are
+//! per-connection **per direction** (classify by direction *before*
+//! correlating — `docs/messagekit-protocol.md` §3.2); an unrecognized
+//! [`EndpointId`] is [`MessageError::NoRoute`] and never falls through to
+//! the remote transport; a gated-out and an unregistered endpoint are
+//! indistinguishable to an off-box peer; and no read loop ever awaits a
+//! handler inline.
+//!
+//! ## What is deliberately NOT in the freeze
+//!
+//! The remote-transport **provider** (the Hearth daemon, QR-15 — v0.1 ships
+//! the seam, not an implementation); the QR-33 package rename; directed
+//! off-box addressing (it arrives as a new [`Address`] variant, which is why
+//! that enum is `#[non_exhaustive]`); topic-grammar validation (the
+//! fabric's); catch-up / presence / pairing *semantics* (the fabric's — the
+//! base layer carries their envelopes without interpreting them); endpoint
+//! discovery; and any second wire format. See
+//! `docs/messagekit-protocol.md` §10 for the full, honest list.
+//!
+//! ## Two asymmetries that are part of the contract
+//!
+//! 1. **[`Body`] is not exhaustively source-additive.** Adding an envelope
+//!    arm to the canonical schema is purely additive *on the wire* but
+//!    source-breaking for any `match` on [`Body`] without a `_ =>` arm.
+//!    Downstream matches MUST carry a wildcard.
+//! 2. **The schema is not this crate's to change.** message-kit is a
+//!    conforming implementation of the canonical `quickring.v1` schema, not
+//!    its owner (ADR-0002). The vendored copy is pinned and CI-enforced —
+//!    see `proto/VENDORED.md`.
+//!
+//! ## How the freeze is enforced
+//!
+//! Not by prose. `tests/golden_vectors.rs` pins every envelope arm to
+//! committed bytes; `tests/server_originate.rs`, `tests/runtime.rs` and
+//! `tests/public_api_smoke.rs` exercise the runtime; all of them compile
+//! against **nothing but this module's public surface**, so a surface that
+//! cannot express them is a surface that gets fixed here rather than worked
+//! around there. `tests/vendored_proto_pin.rs` guards the schema itself.
 
 mod generated;
+
+// ---------------------------------------------------------------------------
+// 🔒 FROZEN PUBLIC SURFACE (v0.1) — see the module doc above.
+//
+// Additions are additive and allowed; a removal, a rename, or a signature
+// change is a breaking change to a published kit contract. `generated` stays
+// private on purpose: `messages` is the stable path across QR-33.
+// ---------------------------------------------------------------------------
 
 pub mod address;
 pub mod codec;

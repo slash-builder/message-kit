@@ -8,7 +8,81 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Frozen — interface lock, 2026-08-28
+
+**message-kit's v0.1 public surface is frozen.** The lock-queue front
+(spec-kit conformance ABI → storage-kit → design-kit → identity-kit →
+**message-kit**) falls here. Both one-way-door lock blockers are closed:
+server-originate-to-peer (ruled Option B; PR #6) and connection eviction
+(F8, same PR).
+
+**Frozen scope** — the crate-root re-export block in `src/lib.rs` *as a
+whole*, plus the `messages` façade module:
+
+| | |
+|---|---|
+| wire types + codec | `Envelope`, `Body`, `RError`, `ErrorCode`, `Kind`, `encode`, `decode`, `MAX_ENVELOPE_BYTES`, `WIRE_PROTOCOL` |
+| payload façade | the `messages` module (hand-listed, not a glob) |
+| runtime | `Router`, `Endpoint`, `Messenger`, `Handler`, `Origin`, `Address`, `EndpointId`, `DeathNotification`, `MessageError` |
+| local transport | the `AF_UNIX SOCK_SEQPACKET` bus behind `Router::register` / `Router::dial_local` |
+| remote seam | `RemoteTransport` (**trait only**), `Router::remote_inbound()` → `InboundSink`, and the capability gate (`expose_to_remote` / `hide_from_remote`) |
+
+**Behavior is frozen alongside shape**, not just signatures:
+
+- `tag == 0 ⟺ Kind::Delivery`, enforced on every trust-crossing path
+  (local mailbox, both directions of a local-bus connection,
+  `InboundSink::push`) and on the send side before a frame is emitted.
+- One `T*` receives exactly one terminal reply — its `R*` or an `RError`.
+  A handler that returns nothing gets an `RError` synthesized rather than
+  leaving the caller hanging; a gated-out or unroutable `T*` still gets one.
+- **Tag namespaces are per-connection per direction**: classify by direction
+  *before* correlating, so a peer-originated `T*` is never swallowed by a
+  colliding outstanding tag of ours, and only a terminal body can ever
+  resolve a pending tag.
+- An unrecognized `EndpointId` is `NoRoute` and **never** falls through to
+  the remote transport; "hidden" and "absent" are indistinguishable to an
+  off-box peer.
+- No read loop awaits a handler inline — the cross-context blocking call
+  this protocol exists to reject.
+- Ordering is per-sender FIFO, never stronger.
+
+**Deliberately outside the freeze:** the remote-transport *provider* (the
+Hearth daemon, QR-15 — v0.1 ships the seam, not an implementation), the
+QR-33 package rename, directed off-box addressing (a future `Address`
+variant — hence `#[non_exhaustive]`), topic-grammar validation, catch-up /
+presence / pairing *semantics*, endpoint discovery, and any second wire
+format. Full list: `docs/messagekit-protocol.md` §10.
+
+**How the lock bar is met** (external conformance suite through public
+re-exports only — the PR #2 lesson): `tests/golden_vectors.rs`,
+`tests/server_originate.rs`, `tests/runtime.rs`,
+`tests/public_api_smoke.rs` and `tests/vendored_proto_pin.rs` all live in
+`tests/` and link the crate externally, seeing nothing but `lib.rs`'s
+public surface. `crate::generated` stays private.
+
 ### Added
+
+- **`docs/messagekit-protocol.md` — the base wire contract**, previously a
+  standing gap. Normative for the base layer: the envelope and its framing,
+  the T/R/D grammar and the `RError` *mechanism* (as distinct from the
+  fabric's error *catalogue*), tag correlation — including
+  **per-direction tag namespaces**, stated as wire semantics rather than
+  left as an implementation note — the addressing model and the exact limit
+  of location transparency, the `AF_UNIX SOCK_SEQPACKET` local transport,
+  the remote-transport-provider seam and its capability gate, wire-format
+  evolution rules, and an explicit list of what v0.1 deliberately does not
+  contain.
+- **`tests/golden_vectors.rs` + `tests/golden/*.bin` — the wire-compat
+  gate.** A fixed corpus covering **every** envelope arm (all 24, plus both
+  nested step-oneofs in every arm, optional fields set and unset, empty and
+  populated repeated fields, zero-valued and non-zero enums, and the
+  empty-body degenerate cases). Each vector must encode byte-identically to
+  its committed golden and decode back to the identical value. An arm added
+  to the schema makes the suite **fail to compile** (the coverage guard
+  matches `Body` deliberately without a wildcard), so the corpus cannot
+  silently fall behind the schema. This is the gate `fabric-kit`'s
+  extraction onto message-kit (QR-13) sits behind: the invariant that must
+  hold is not "it compiles" but "the bytes did not move".
 
 - **Vendored-schema drift gate.** `scripts/check-vendored-proto.sh`
   (offline sha256 pin check, wired into the Jenkinsfile's `Build & Test`
