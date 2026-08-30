@@ -120,9 +120,24 @@ pipeline {
           // a flaky or unproven leg. catchError keeps a real, expected,
           // already-diagnosed failure from blocking Publish while still
           // surfacing it (UNSTABLE) instead of hiding behind a skip.
+          //
+          // skipDefaultCheckout + an explicit `checkout scm` INSIDE
+          // catchError, not the implicit pre-steps checkout Declarative
+          // Pipeline normally does for a stage-level `agent`: that implicit
+          // checkout runs before `steps` even starts, so it is NOT shielded
+          // by a catchError placed inside `steps`, and its failure would be
+          // an uncaught exception that fails this whole parallel branch
+          // (and could abort the stage / block Publish on main) instead of
+          // landing as an isolated UNSTABLE leg. Confirmed live: PR #11's
+          // build #1 hit exactly this — the win32 agent's checkout failed
+          // on a GitHub PAT rejection ("Password authentication is not
+          // supported"), a credential issue on that agent, unrelated to
+          // this repo's code, and outside this change's scope to fix.
           agent { label 'win32' }
+          options { skipDefaultCheckout() }
           steps {
             catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE') {
+              checkout scm
               bat '''
                 cargo build
                 cargo test
@@ -135,14 +150,21 @@ pipeline {
           // See the AF_UNIX portability note above `parallel`: confirmed
           // compile-time failure inside tokio-seqpacket 0.9.1's own macOS
           // ucred.rs, not a flaky or unproven leg. Same catchError
-          // treatment as windows, for the same reason. (saturn has a
-          // documented history of flakiness going offline — if this leg's
-          // queue item hangs waiting for allocation, cancel the stuck
-          // queue item; that's the documented unblock, not something to
-          // debug here.)
+          // treatment as windows, for the same reason, including wrapping
+          // the checkout (see the windows branch's comment for why) — also
+          // confirmed live: PR #11's build #1 hit a *different* saturn
+          // issue first, `cargo: command not found` (no Rust toolchain on
+          // that agent's PATH), which is exactly the kind of leg-local
+          // failure this stage is built to surface without blocking
+          // Publish. (saturn also has a documented history of flakiness
+          // going offline — if this leg's queue item hangs waiting for
+          // allocation, cancel the stuck queue item; that's the documented
+          // unblock, not something to debug here.)
           agent { label 'saturn' }
+          options { skipDefaultCheckout() }
           steps {
             catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE') {
+              checkout scm
               sh '''
                 cargo build
                 cargo test
