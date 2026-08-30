@@ -33,26 +33,146 @@ pipeline {
     }
 
     stage('Build & Test') {
-      // Runs as root: this kit apt-installs protobuf-compiler at build time.
-      // chown the workspace back to the Jenkins UID at the end so post→cleanWs() can delete it.
-      agent { docker { image RUST_IMAGE; args '-u root'; reuseNode true } }
-      steps {
-        sh '''
-          apt-get update -qq && apt-get install -y -qq protobuf-compiler
-          # Vendored-schema drift gate (ADR-0002): message-kit vendors a
-          # PINNED copy of the canonical quickring.v1 schema and does not
-          # own it. Runs before cargo so a hand-edited .proto fails with an
-          # explanation instead of silently changing generated types.
-          sh scripts/check-vendored-proto.sh
-          rustup component add rustfmt clippy
-          cargo fmt --check
-          cargo clippy --all-targets -- -D warnings
-          cargo test
-          cargo build --release
-        '''
-      }
-      post {
-        always { sh 'chown -R "$(stat -c "%u:%g" "$WORKSPACE/.git")" "$WORKSPACE" 2>/dev/null || true' }
+      // Cross-platform matrix (2026-08-29). Each branch is an independent
+      // agent + checkout — see the per-branch comments for exactly what is
+      // proven versus a known, documented gap.
+      //
+      // AF_UNIX SOCK_SEQPACKET portability (read before touching this):
+      // this crate's local transport (src/router.rs, behind the FROZEN
+      // Router::register / Router::dial_local surface — see src/lib.rs's
+      // "v0.1 frozen surface" module doc) is built on `tokio-seqpacket`,
+      // which is Linux-only. Verified directly against this pipeline's own
+      // rust:1.94 image, not assumed:
+      //   - x86_64-pc-windows-gnu: hard COMPILE failure — `filedesc` (a
+      //     transitive dep of tokio-seqpacket) is gated with
+      //     compile_error!("This crate only supports Unix platforms.").
+      //   - aarch64-apple-darwin: hard COMPILE failure inside
+      //     tokio-seqpacket 0.9.1 itself (src/ucred.rs) — its macOS
+      //     getpeereid/c_void FFI path doesn't resolve on that target.
+      //     Not a semantic SOCK_SEQPACKET gap, a bug in the crate's own
+      //     macOS cfg arm.
+      // Neither is a test failure or a hang — both are cargo-build-time
+      // errors. A real fix means a feature-gated local-transport seam
+      // split out of the FROZEN Router surface — a messaging-architect
+      // design call, not a CI change, so it is deliberately NOT attempted
+      // here. The windows/macos-arm64 branches below still run the real
+      // `cargo build` + `cargo test` for visibility, wrapped in
+      // catchError(buildResult: 'UNSTABLE') so this known, already-
+      // diagnosed failure shows up UNSTABLE in build history instead of
+      // either blocking Publish or being silently skipped.
+      parallel {
+
+        stage('linux-amd64') {
+          // Unchanged from the pre-matrix single-leg pipeline: real
+          // fmt/clippy/test/build against the pinned Rust image, on the
+          // Docker-capable linux-build host. Publish depends on this leg.
+          // Runs as root: this kit apt-installs protobuf-compiler at build time.
+          // chown the workspace back to the Jenkins UID at the end so post→cleanWs() can delete it.
+          agent { docker { image RUST_IMAGE; args '-u root'; reuseNode true } }
+          steps {
+            sh '''
+              apt-get update -qq && apt-get install -y -qq protobuf-compiler
+              # Vendored-schema drift gate (ADR-0002): message-kit vendors a
+              # PINNED copy of the canonical quickring.v1 schema and does not
+              # own it. Runs before cargo so a hand-edited .proto fails with an
+              # explanation instead of silently changing generated types.
+              sh scripts/check-vendored-proto.sh
+              rustup component add rustfmt clippy
+              cargo fmt --check
+              cargo clippy --all-targets -- -D warnings
+              cargo test
+              cargo build --release
+            '''
+          }
+          post {
+            always { sh 'chown -R "$(stat -c "%u:%g" "$WORKSPACE/.git")" "$WORKSPACE" 2>/dev/null || true' }
+          }
+        }
+
+        stage('linux-arm64-cross') {
+          // No native Linux arm64 agent exists yet. Cross-compile on the
+          // amd64 linux-build host instead, via the aarch64-unknown-linux-gnu
+          // target + a cross-linker (gcc-aarch64-linux-gnu) — a real arm64
+          // artifact, produced today, without a dedicated agent. No AF_UNIX
+          // portability problem here: the target OS is still Linux, so
+          // tokio-seqpacket's Unix-only code path is unaffected. Build-only
+          // by design, not a shortcut — running the resulting arm64 binary
+          // would need qemu-user emulation, which this agent doesn't have
+          // set up, so `cargo test` is intentionally not attempted here.
+          agent { docker { image RUST_IMAGE; label 'linux-build'; args '-u root' } }
+          steps {
+            sh '''
+              apt-get update -qq && apt-get install -y -qq protobuf-compiler gcc-aarch64-linux-gnu
+              sh scripts/check-vendored-proto.sh
+              rustup target add aarch64-unknown-linux-gnu
+              export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
+              cargo build --release --target aarch64-unknown-linux-gnu
+            '''
+          }
+          post {
+            always { sh 'chown -R "$(stat -c "%u:%g" "$WORKSPACE/.git")" "$WORKSPACE" 2>/dev/null || true' }
+          }
+        }
+
+        stage('windows') {
+          // See the AF_UNIX portability note above `parallel`: confirmed
+          // compile-time failure (filedesc refuses to build off Unix), not
+          // a flaky or unproven leg. catchError keeps a real, expected,
+          // already-diagnosed failure from blocking Publish while still
+          // surfacing it (UNSTABLE) instead of hiding behind a skip.
+          //
+          // skipDefaultCheckout + an explicit `checkout scm` INSIDE
+          // catchError, not the implicit pre-steps checkout Declarative
+          // Pipeline normally does for a stage-level `agent`: that implicit
+          // checkout runs before `steps` even starts, so it is NOT shielded
+          // by a catchError placed inside `steps`, and its failure would be
+          // an uncaught exception that fails this whole parallel branch
+          // (and could abort the stage / block Publish on main) instead of
+          // landing as an isolated UNSTABLE leg. Confirmed live: PR #11's
+          // build #1 hit exactly this — the win32 agent's checkout failed
+          // on a GitHub PAT rejection ("Password authentication is not
+          // supported"), a credential issue on that agent, unrelated to
+          // this repo's code, and outside this change's scope to fix.
+          agent { label 'win32' }
+          options { skipDefaultCheckout() }
+          steps {
+            catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE') {
+              checkout scm
+              bat '''
+                cargo build
+                cargo test
+              '''
+            }
+          }
+        }
+
+        stage('macos-arm64') {
+          // See the AF_UNIX portability note above `parallel`: confirmed
+          // compile-time failure inside tokio-seqpacket 0.9.1's own macOS
+          // ucred.rs, not a flaky or unproven leg. Same catchError
+          // treatment as windows, for the same reason, including wrapping
+          // the checkout (see the windows branch's comment for why) — also
+          // confirmed live: PR #11's build #1 hit a *different* saturn
+          // issue first, `cargo: command not found` (no Rust toolchain on
+          // that agent's PATH), which is exactly the kind of leg-local
+          // failure this stage is built to surface without blocking
+          // Publish. (saturn also has a documented history of flakiness
+          // going offline — if this leg's queue item hangs waiting for
+          // allocation, cancel the stuck queue item; that's the documented
+          // unblock, not something to debug here.)
+          agent { label 'saturn' }
+          options { skipDefaultCheckout() }
+          steps {
+            catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE') {
+              checkout scm
+              sh '''
+                cargo build
+                cargo test
+              '''
+            }
+          }
+        }
+
       }
     }
 
