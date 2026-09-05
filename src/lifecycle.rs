@@ -57,6 +57,12 @@ pub(crate) struct Liveness {
 }
 
 impl Liveness {
+    // Only ever called from `Router::register`'s and
+    // `RouterInner::adopt_connection`'s real (Linux/Android) bodies — on
+    // every other platform the local bus doesn't exist at all (see
+    // `src/router.rs`'s module doc), so there is genuinely nothing left to
+    // call this on that platform, not an oversight.
+    #[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
     pub(crate) fn new() -> (Self, watch::Receiver<bool>) {
         let (tx, rx) = watch::channel(true);
         (Self { tx }, rx)

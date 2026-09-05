@@ -60,6 +60,35 @@ re-exports only — the PR #2 lesson): `tests/golden_vectors.rs`,
 `tests/` and link the crate externally, seeing nothing but `lib.rs`'s
 public surface. `crate::generated` stays private.
 
+### Fixed
+
+- **The crate now actually builds on macOS.** `tokio-seqpacket` was a
+  plain, universal `[dependencies]` entry, but the local `AF_UNIX
+  SOCK_SEQPACKET` bus it backs is a Linux/Android-only OS facility — macOS's
+  own kernel returns `EPROTONOSUPPORT` for
+  `socket(AF_UNIX, SOCK_SEQPACKET, 0)` (confirmed directly against a probe
+  program, not inferred from a library error), and `tokio-seqpacket` 0.9.1's
+  own macOS `cfg` arm is separately, genuinely broken at compile time
+  regardless (unresolved `getpeereid`/`SOL_LOCAL`/`LOCAL_PEEREPID` imports,
+  `.as_mut_ptr()` on scalar types) — flagged already in `ci/cross-platform-
+  build-matrix` (PR #11) but never fixed there. `tokio-seqpacket` is now a
+  `[target.'cfg(any(target_os = "linux", target_os = "android"))'.
+  dependencies]` entry instead. `Origin::current_process()` no longer needs
+  the crate at all (it only ever called `libc::getuid()`/`getpid()`
+  internally; now inlined directly with a plain `libc` dependency).
+  `Router::register`/`Router::dial_local`/`Router::disconnect` keep their
+  frozen v0.1 signatures on every platform — the real local-bus
+  implementation is unchanged on Linux/Android, and every other platform
+  gets an immediate, honest `MessageError::Io` (`ErrorKind::Unsupported`)
+  instead of a build that cannot compile. `tests/runtime.rs`,
+  `tests/server_originate.rs`, and `tests/public_api_smoke.rs` (all
+  exclusively exercise a live local-bus connection) are gated the same way,
+  so `cargo test` reports them as genuinely absent on an unsupported
+  platform rather than failing against a fallback that can only ever error.
+  **Downstream note:** this fix lands here first; `fabric-kit` and
+  `quickring/courier` each need their own dependency bump once this
+  publishes to Nexus before it reaches them.
+
 ### Added
 
 - **`docs/messagekit-protocol.md` — the base wire contract**, previously a
