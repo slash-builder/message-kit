@@ -165,24 +165,40 @@ pipeline {
           // manual unblock, but it isn't a fix — the next push wedges the
           // same way, and every future build (this repo and others sharing
           // this pattern) hangs until someone notices and cancels by hand.
-          // The `timeout` below is the same real, already-reviewed fix
-          // `slash-builder/spec-kit`'s Jenkinsfile applies to its own
-          // identical `macos-arm64` stage: it bounds the hang to a fixed
-          // window instead of removing it, so a real macOS failure once
-          // `saturn` is healthy again still surfaces (as UNSTABLE, same as
-          // today) rather than being silently skipped forever.
-          agent { label 'saturn' }
-          options {
-            skipDefaultCheckout()
-            timeout(time: 30, unit: 'MINUTES')
-          }
+          //
+          // A first attempt at this fix put `timeout` in the stage-level
+          // `options {}` block, matching `slash-builder/spec-kit`'s
+          // Jenkinsfile — that DOES bound the hang (confirmed live: build
+          // #2 sat waiting for `saturn` and was force-cut at exactly the
+          // 30-minute mark), but it does NOT land as UNSTABLE the way
+          // catchError intends. A stage-`options` timeout wraps the node
+          // allocation itself, which happens *before* `steps` (and thus
+          // before catchError, which only wraps `steps`' own content) ever
+          // starts — the exact same "not shielded by a catchError placed
+          // inside steps" gap already documented on the `windows` branch
+          // above for implicit checkout, just tripped here by node
+          // allocation instead. Confirmed live: build #2 still finished
+          // ABORTED, not UNSTABLE, once the timeout fired.
+          //
+          // Real fix: `agent none` here, with `timeout` and the manual
+          // `node('saturn') { ... }` allocation moved *inside* `steps`,
+          // nested inside catchError — so catchError's try/catch genuinely
+          // covers the whole risky span (node allocation included), not
+          // just the shell commands that only run after a node was already
+          // granted. A real macOS failure once `saturn` is healthy again
+          // still surfaces as UNSTABLE via the same catchError, unchanged.
+          agent none
           steps {
             catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE') {
-              checkout scm
-              sh '''
-                cargo build
-                cargo test
-              '''
+              timeout(time: 30, unit: 'MINUTES') {
+                node('saturn') {
+                  checkout scm
+                  sh '''
+                    cargo build
+                    cargo test
+                  '''
+                }
+              }
             }
           }
         }
