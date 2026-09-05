@@ -108,8 +108,52 @@ impl Origin {
     /// in-process [`crate::messenger::Messenger`] fast path, where a
     /// registered [`crate::handler::Handler`] is reached through its
     /// dispatch mailbox rather than over a real local-bus socket.
+    ///
+    /// Calls `libc::getuid()`/`getpid()` directly rather than going through
+    /// `tokio_seqpacket::UCred::from_current_process()` — that helper does
+    /// exactly this and nothing else (no socket syscall at all; see its own
+    /// source), so inlining it here means this file needs no dependency on
+    /// the local-bus transport crate, on any platform (`tokio-seqpacket`
+    /// itself is Linux/Android-only — see `Cargo.toml` and `router.rs`'s
+    /// module doc for why).
+    ///
+    /// Only ever called from `router::local_dispatch_loop`, which is itself
+    /// only reachable from `Router::register`'s real (Linux/Android) body —
+    /// on every other platform there is genuinely nothing left to call
+    /// this, not an oversight.
+    ///
+    /// The `#[cfg(unix)]`/`#[cfg(not(unix))]` split below is about
+    /// **compiling**, not about the Linux/Android-only reachability above:
+    /// `libc::getuid()` exists on every real POSIX target (so it is fine to
+    /// leave it compiled-but-dead on, say, macOS, which also never reaches
+    /// this fn), but Windows has no UID concept at all and `libc`'s own
+    /// Windows module does not define `getuid()` — confirmed live,
+    /// `error[E0425]: cannot find function 'getuid' in crate 'libc'`
+    /// against `libc` 0.2.189's `src/windows/mod.rs`. Fabricating a
+    /// placeholder UID there would silently lie about identity (the exact
+    /// thing this module's own `peer: None` doc above argues against), so
+    /// the non-unix arm panics instead of pretending — it is provably
+    /// unreachable given the call chain above, not a guess.
+    #[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
     pub(crate) fn current_process() -> Self {
-        let cred = tokio_seqpacket::UCred::from_current_process();
-        Origin::local(cred.uid(), cred.pid())
+        // SAFETY: `getuid()`/`getpid()` are purely informational syscalls
+        // with no side effects, identical to what
+        // `tokio_seqpacket::UCred::from_current_process()` does internally.
+        #[cfg(unix)]
+        {
+            let uid = unsafe { libc::getuid() };
+            let pid = unsafe { libc::getpid() };
+            // Matches `UCred::pid()`'s own convention: pid 0 reads as "unknown".
+            let pid = if pid == 0 { None } else { Some(pid) };
+            Origin::local(uid, pid)
+        }
+        #[cfg(not(unix))]
+        {
+            unreachable!(
+                "Origin::current_process() has no POSIX uid on this platform; \
+                 only reachable from the Linux/Android-only local-bus dispatch \
+                 path (router::local_dispatch_loop, via Router::register)"
+            )
+        }
     }
 }

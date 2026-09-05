@@ -1,3 +1,12 @@
+// Local-bus-only suite: several tests below exercise a real `AF_UNIX
+// SOCK_SEQPACKET` connection via `Router::register`/`Router::dial_local`,
+// which only exists on Linux/Android (see `message_kit::router`'s module
+// doc — macOS's kernel has no `SOCK_SEQPACKET` support at all). The
+// in-process-only tests here are also gated with the rest for simplicity —
+// `tests/golden_vectors.rs` and `tests/vendored_proto_pin.rs` remain
+// unconditional (they exercise the codec/schema, not the local bus).
+#![cfg(any(target_os = "linux", target_os = "android"))]
+
 //! Runtime-slice behavioral suite: `Router`/`Messenger`/`Handler`/
 //! `Origin`/`RemoteTransport`/`DeathNotification` exercised against a real
 //! `AF_UNIX SOCK_SEQPACKET` bus — not mocked sockets, not simulated death.

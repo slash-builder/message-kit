@@ -156,19 +156,49 @@ pipeline {
           // issue first, `cargo: command not found` (no Rust toolchain on
           // that agent's PATH), which is exactly the kind of leg-local
           // failure this stage is built to surface without blocking
-          // Publish. (saturn also has a documented history of flakiness
-          // going offline — if this leg's queue item hangs waiting for
-          // allocation, cancel the stuck queue item; that's the documented
-          // unblock, not something to debug here.)
-          agent { label 'saturn' }
-          options { skipDefaultCheckout() }
+          // Publish.
+          //
+          // `saturn` also has a documented history of going offline
+          // outright (confirmed live again 2026-09-05: PR #12's builds #1
+          // both showed "'saturn' is offline" and this stage never got an
+          // executor at all). Cancelling the stuck queue item is the known
+          // manual unblock, but it isn't a fix — the next push wedges the
+          // same way, and every future build (this repo and others sharing
+          // this pattern) hangs until someone notices and cancels by hand.
+          //
+          // A first attempt at this fix put `timeout` in the stage-level
+          // `options {}` block, matching `slash-builder/spec-kit`'s
+          // Jenkinsfile — that DOES bound the hang (confirmed live: build
+          // #2 sat waiting for `saturn` and was force-cut at exactly the
+          // 30-minute mark), but it does NOT land as UNSTABLE the way
+          // catchError intends. A stage-`options` timeout wraps the node
+          // allocation itself, which happens *before* `steps` (and thus
+          // before catchError, which only wraps `steps`' own content) ever
+          // starts — the exact same "not shielded by a catchError placed
+          // inside steps" gap already documented on the `windows` branch
+          // above for implicit checkout, just tripped here by node
+          // allocation instead. Confirmed live: build #2 still finished
+          // ABORTED, not UNSTABLE, once the timeout fired.
+          //
+          // Real fix: `agent none` here, with `timeout` and the manual
+          // `node('saturn') { ... }` allocation moved *inside* `steps`,
+          // nested inside catchError — so catchError's try/catch genuinely
+          // covers the whole risky span (node allocation included), not
+          // just the shell commands that only run after a node was already
+          // granted. A real macOS failure once `saturn` is healthy again
+          // still surfaces as UNSTABLE via the same catchError, unchanged.
+          agent none
           steps {
             catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE') {
-              checkout scm
-              sh '''
-                cargo build
-                cargo test
-              '''
+              timeout(time: 30, unit: 'MINUTES') {
+                node('saturn') {
+                  checkout scm
+                  sh '''
+                    cargo build
+                    cargo test
+                  '''
+                }
+              }
             }
           }
         }
