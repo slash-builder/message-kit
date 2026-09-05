@@ -156,12 +156,26 @@ pipeline {
           // issue first, `cargo: command not found` (no Rust toolchain on
           // that agent's PATH), which is exactly the kind of leg-local
           // failure this stage is built to surface without blocking
-          // Publish. (saturn also has a documented history of flakiness
-          // going offline — if this leg's queue item hangs waiting for
-          // allocation, cancel the stuck queue item; that's the documented
-          // unblock, not something to debug here.)
+          // Publish.
+          //
+          // `saturn` also has a documented history of going offline
+          // outright (confirmed live again 2026-09-05: PR #12's builds #1
+          // both showed "'saturn' is offline" and this stage never got an
+          // executor at all). Cancelling the stuck queue item is the known
+          // manual unblock, but it isn't a fix — the next push wedges the
+          // same way, and every future build (this repo and others sharing
+          // this pattern) hangs until someone notices and cancels by hand.
+          // The `timeout` below is the same real, already-reviewed fix
+          // `slash-builder/spec-kit`'s Jenkinsfile applies to its own
+          // identical `macos-arm64` stage: it bounds the hang to a fixed
+          // window instead of removing it, so a real macOS failure once
+          // `saturn` is healthy again still surfaces (as UNSTABLE, same as
+          // today) rather than being silently skipped forever.
           agent { label 'saturn' }
-          options { skipDefaultCheckout() }
+          options {
+            skipDefaultCheckout()
+            timeout(time: 30, unit: 'MINUTES')
+          }
           steps {
             catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE') {
               checkout scm
