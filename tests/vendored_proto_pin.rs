@@ -22,12 +22,14 @@ use sha2::{Digest, Sha256};
 /// SHA-256 of the canonical `quickring.v1` schema this crate is pinned to.
 ///
 /// Canonical source: `slash-builder/hearth`
-/// `proto/quickring/v1/quickring.proto` @ `935712a`.
+/// `proto/quickring/v1/quickring.proto` @ `feat/qr-210-tpublish-no-retain`
+/// (the QR-210 `TPublish.no_retain` add; re-pin to the merged commit once
+/// that PR lands).
 ///
 /// Must equal the hash recorded in
 /// `proto/quickring/v1/quickring.proto.sha256`; the test below asserts
 /// that too, so the two can never disagree.
-const PINNED_SHA256: &str = "ea45cdd9aa02236da4095c40591a9b47cc53a36fe82c2a1f37d9ce8b84384833";
+const PINNED_SHA256: &str = "9ded6a9d71f6f60144f89802a99faec96b72990c98634b9606613a294a10d534";
 
 fn repo_path(rel: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(rel)

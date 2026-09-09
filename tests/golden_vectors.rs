@@ -213,6 +213,7 @@ fn corpus() -> Vec<Vector> {
                 payload: b"\x00\x01\x02sealed-ciphertext\xff".to_vec(),
                 client_message_id: Some("cmid-1".into()),
                 payload_type: Some("bitchain_ref".into()),
+                no_retain: None,
             }),
         ),
         v(
@@ -223,6 +224,7 @@ fn corpus() -> Vec<Vector> {
                 payload: Vec::new(),
                 client_message_id: None,
                 payload_type: None,
+                no_retain: None,
             }),
         ),
         v(

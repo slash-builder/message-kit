@@ -65,6 +65,7 @@ mod tests {
                 payload: b"hello quickring".to_vec(),
                 client_message_id: Some("cmid-1".into()),
                 payload_type: Some("post".into()),
+                no_retain: None,
             })),
         });
     }
