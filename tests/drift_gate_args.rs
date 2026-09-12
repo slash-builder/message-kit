@@ -18,7 +18,10 @@ use std::process::Command;
 
 fn run(args: &[&str]) -> std::process::Output {
     Command::new("sh")
-        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/check-vendored-proto.sh"))
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/scripts/check-vendored-proto.sh"
+        ))
         .args(args)
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .output()
