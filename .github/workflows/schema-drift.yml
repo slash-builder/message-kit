@@ -1,0 +1,49 @@
+# Asks, on a schedule, the one question the PR gate deliberately does not:
+# has the canonical schema moved ahead of our pin?
+#
+# `scripts/check-vendored-proto.sh` has always been able to answer this
+# (`--remote`). Nothing ever ran it. On 2026-09-12 this repo was found 15
+# days and two substantive schema changes behind canonical — the whole
+# `RetentionClass` change, `DDeliver.retained`, and the `RError` details
+# types. The offline pin check passed every day of that, correctly: the
+# vendored copy did match its pin. The pin was simply old, and no one asked.
+#
+# Consequence, which is why this is worth a workflow: `message-kit` is where
+# the generated Rust types come from for `fabric-kit`, and therefore for the
+# gateway and Courier. The hub emitted `retained: true` and every client
+# silently skipped it as an unknown field. Nothing broke — additive-change
+# semantics working exactly as designed — and the feature was simply not
+# consumable client-side, invisibly. (CLUS-83.)
+#
+# This does NOT run on pull requests, on purpose. The gate's own reasoning
+# stands: a pinned vendor is deliberate, and picking up a new canonical
+# revision is a decision with a CHANGELOG entry, not something a PR should
+# be blocked on. A pinned vendor being deliberate is not the same as being
+# unexamined — so the question gets asked daily, in a job that blocks
+# nobody's work and goes red when the answer changes.
+name: Schema drift
+
+on:
+  schedule:
+    # Daily. The canonical schema changes rarely; the cost of asking is one
+    # HTTP GET, and the cost of NOT asking was measured at 15 days.
+    - cron: '17 6 * * *'
+  # So it can be run on demand when re-vendoring, without waiting for the
+  # next scheduled run.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pin-is-current:
+    name: vendored pin vs canonical HEAD
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # `--strict` exits non-zero when behind. Failing here is the signal,
+      # not an incident: it means someone should decide whether to
+      # re-vendor or to record that staying behind is deliberate.
+      - name: Check the vendored schema against canonical
+        run: sh scripts/check-vendored-proto.sh --remote --strict

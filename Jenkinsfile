@@ -15,7 +15,29 @@ pipeline {
 
   environment {
     NEXUS_URL  = 'https://nexus.softsurve.com'
-    CARGO_HOME = "${WORKSPACE}/.cargo"
+    // RELATIVE on purpose -- do not restore `"${WORKSPACE}/.cargo"`.
+    //
+    // `${WORKSPACE}` here is interpolated once, against the *top-level*
+    // agent's workspace. The docker stages below bind-mount only their OWN
+    // workspace, and when a second build runs concurrently on the same node
+    // Jenkins hands that stage `...<job>@2` instead. The absolute path then
+    // named a directory that is not mounted into the container and does not
+    // exist on the host at all, so cargo died with:
+    //
+    //   error: failed to create directory `.../<job>/.cargo/registry/cache/...`
+    //   Caused by: Read-only file system (os error 30)
+    //
+    // Confirmed live 2026-09-12 on PR-14 builds 3 and 4: the container ran
+    // with `-w .../PR-14@2 -v .../PR-14@2:...:rw`, while the error path was
+    // the non-`@2` sibling, and `ls` on europa showed only `@2` existed.
+    // `main` builds were unaffected because nothing forced a second
+    // workspace -- which is exactly why this read as intermittent.
+    //
+    // Cargo resolves a relative CARGO_HOME against the cwd (verified), and
+    // every `sh` step in this file runs in the stage's workspace with no
+    // `cd`, so `.cargo` is always that stage's own workspace on every agent
+    // -- Linux, `@2`, win32, and macOS alike.
+    CARGO_HOME = '.cargo'
   }
 
   stages {
