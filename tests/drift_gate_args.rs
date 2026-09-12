@@ -13,6 +13,21 @@
 //! could see it. These do not touch the network — they only assert that the
 //! flags are parsed positionally-independently and that a malformed
 //! invocation fails loudly rather than quietly succeeding.
+//!
+//! # Unix-only, deliberately
+//!
+//! The subject under test is a POSIX shell script, and this crate's Jenkins
+//! matrix also builds on Windows (`amalthea`) and macOS (`saturn`). Windows
+//! has no `sh` on PATH, so `Command::new("sh")` there fails with
+//! `NotFound: program not found` -- which is what it did, turning the whole
+//! PR red for a reason that had nothing to do with the gate's behaviour.
+//!
+//! Compiling these out off-unix is the honest scope, not a dodge: the gate
+//! is a shell script invoked by a `runs-on: ubuntu-latest` workflow, so
+//! Windows coverage of it would assert nothing real. The skip is visible --
+//! the binary reports `0 tests` there rather than silently passing.
+
+#![cfg(unix)]
 
 use std::process::Command;
 
