@@ -89,12 +89,33 @@ fi
 
 echo "OK: vendored schema matches its pin ($actual)"
 
+# Both flags are scanned the same way, in one pass. An earlier cut gated
+# the remote fetch on "$1" while scanning all args for --strict, which made
+# argument ORDER silently load-bearing: `--strict --remote` printed OK and
+# exited 0 without ever fetching. That is a gate with a silent-pass path in
+# its own argument parsing, in a script whose whole premise is that silence
+# is the failure mode. Do not reintroduce a positional read here.
+REMOTE=0
 STRICT=0
 for arg in "$@"; do
-  [ "$arg" = "--strict" ] && STRICT=1
+  case "$arg" in
+    --remote) REMOTE=1 ;;
+    --strict) STRICT=1 ;;
+    *) echo "FAIL: unknown argument: $arg" >&2
+       echo "usage: $0 [--remote [--strict]]" >&2
+       exit 2 ;;
+  esac
 done
 
-if [ "${1:-}" = "--remote" ]; then
+# --strict alone is a usage error, never a quiet no-op: a scheduled job that
+# loses its --remote flag must go red, not green.
+if [ "$STRICT" = "1" ] && [ "$REMOTE" = "0" ]; then
+  echo "FAIL: --strict requires --remote (it asserts the result of the remote check)" >&2
+  echo "usage: $0 [--remote [--strict]]" >&2
+  exit 2
+fi
+
+if [ "$REMOTE" = "1" ]; then
   tmp=$(mktemp)
   trap 'rm -f "$tmp"' EXIT
   if ! curl -fsSL "$CANONICAL_URL" -o "$tmp"; then
@@ -109,10 +130,17 @@ if [ "${1:-}" = "--remote" ]; then
     echo "--- canonical vs vendored ---"
     diff -u "$PROTO" "$tmp" || true
     echo
+    echo
+    echo "What to do — one of these two, not neither:"
+    echo "  1. Re-vendor: copy the canonical file over"
+    echo "     $PROTO, update $PIN,"
+    echo "     add a CHANGELOG entry, and confirm golden vectors did not move."
+    echo "  2. Decide to stay behind, and record WHY in proto/VENDORED.md so"
+    echo "     the next person reads a decision instead of an accident."
     if [ "$STRICT" = "1" ]; then
+      echo
       echo "STRICT: failing because this run was asked to assert the pin is"
-      echo "current. Either re-vendor, or record a deliberate decision to"
-      echo "stay behind — silence is the failure mode this mode exists for."
+      echo "current — silence is the failure mode this mode exists for."
       exit 1
     fi
     echo "Not a failure: a pinned vendor is deliberate. Re-vendoring is a"
