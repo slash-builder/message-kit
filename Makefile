@@ -20,6 +20,12 @@ proto-check:
 proto-check-remote:
 	sh scripts/check-vendored-proto.sh --remote
 
+# Same question, but assert the answer — what the scheduled CI job runs.
+# Exits non-zero when the pin is behind canonical.
+.PHONY: check-proto-remote-strict
+check-proto-remote-strict:
+	sh scripts/check-vendored-proto.sh --remote --strict
+
 build:
 	cargo build
 

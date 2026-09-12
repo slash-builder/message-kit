@@ -14,15 +14,28 @@
 #      (tests/vendored_proto_pin.rs) so a local `make test` catches it too.
 #
 #   2. UPSTREAM DRIFT — the canonical schema moved ahead of our pin. That
-#      is NOT a build failure (a pinned vendor is the point; picking up a
-#      new canonical revision is a deliberate act with a CHANGELOG entry
-#      and, potentially, a golden-vector update). Checked ON DEMAND with
+#      is NOT a build failure on a PR (a pinned vendor is the point; picking
+#      up a new canonical revision is a deliberate act with a CHANGELOG
+#      entry and, potentially, a golden-vector update). Checked with
 #      `--remote`, which fetches the canonical file and reports whether we
 #      are behind.
 #
+#      `--strict` additionally EXITS NON-ZERO when behind. That mode exists
+#      for a scheduled job, not for PR CI, and it exists because of a real
+#      twice-realized failure: on 2026-09-12 this repo was found 15 days and
+#      two substantive schema changes behind canonical (the whole
+#      RetentionClass change, `DDeliver.retained`, the RError details
+#      types). The offline check passed the entire time and was correct to —
+#      the vendored copy did match its pin. `--remote` would have said so on
+#      any day of those 15, and nothing ran it.
+#
+#      A pinned vendor being deliberate is not the same as being unexamined.
+#      Keep the PR check non-blocking; make the question get asked.
+#
 # Usage:
-#   scripts/check-vendored-proto.sh            # offline pin check (CI)
-#   scripts/check-vendored-proto.sh --remote   # + compare against canonical HEAD
+#   scripts/check-vendored-proto.sh                    # offline pin check (CI)
+#   scripts/check-vendored-proto.sh --remote           # + report if behind
+#   scripts/check-vendored-proto.sh --remote --strict  # + exit 1 if behind
 #
 # Canonical source: https://github.com/slash-builder/hearth
 #   proto/quickring/v1/quickring.proto  (see proto/VENDORED.md)
@@ -76,6 +89,11 @@ fi
 
 echo "OK: vendored schema matches its pin ($actual)"
 
+STRICT=0
+for arg in "$@"; do
+  [ "$arg" = "--strict" ] && STRICT=1
+done
+
 if [ "${1:-}" = "--remote" ]; then
   tmp=$(mktemp)
   trap 'rm -f "$tmp"' EXIT
@@ -91,6 +109,12 @@ if [ "${1:-}" = "--remote" ]; then
     echo "--- canonical vs vendored ---"
     diff -u "$PROTO" "$tmp" || true
     echo
+    if [ "$STRICT" = "1" ]; then
+      echo "STRICT: failing because this run was asked to assert the pin is"
+      echo "current. Either re-vendor, or record a deliberate decision to"
+      echo "stay behind — silence is the failure mode this mode exists for."
+      exit 1
+    fi
     echo "Not a failure: a pinned vendor is deliberate. Re-vendoring is a"
     echo "decision (see the FAIL text above for the checklist)."
   fi
