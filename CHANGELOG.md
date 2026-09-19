@@ -8,6 +8,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **Re-vendored the canonical schema (QR-210): `TPublish.no_retain` (field
+  5).** Additive `optional bool`; pin moves to
+  `9ded6a9d71f6f60144f89802a99faec96b72990c98634b9606613a294a10d534`
+  (canonical `slash-builder/hearth` `feat/qr-210-tpublish-no-retain`,
+  re-pin to the merged commit once it lands). Schema-only for message-kit —
+  the base layer holds no catch-up/retention behavior; the field governs
+  whether the hub retains a publish in its 7-day catch-up store, and exists
+  as the security gate for `payload_type = "signal"` WebRTC SDP frames
+  (QR-206 ruling). No golden byte moved (an unset optional field serializes
+  to nothing) — `tests/golden_vectors.rs` and `tests/vendored_proto_pin.rs`
+  both pass. Does not touch the frozen v0.1 public surface.
+
 ### Frozen — interface lock, 2026-08-28
 
 **message-kit's v0.1 public surface is frozen.** The lock-queue front

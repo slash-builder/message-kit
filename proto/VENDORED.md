@@ -20,9 +20,9 @@ one file; nothing here reduces, renumbers, or extends the oneof.
 |---|---|
 | **Canonical repo** | `slash-builder/hearth` (public) |
 | **Canonical path** | `proto/quickring/v1/quickring.proto` |
-| **Canonical commit** | `935712a60ba1e0f389aefb182f229b065e9c97d5` |
-| **File SHA-256** | `ea45cdd9aa02236da4095c40591a9b47cc53a36fe82c2a1f37d9ce8b84384833` |
-| **Vendored** | 2026-08-28 (messaging-architect) |
+| **Canonical commit** | `feat/qr-210-tpublish-no-retain` (QR-210 add; re-pin to the merged commit once hearth's PR lands) |
+| **File SHA-256** | `9ded6a9d71f6f60144f89802a99faec96b72990c98634b9606613a294a10d534` |
+| **Vendored** | 2026-09-08 (messaging-architect) |
 | **Companion prose spec** | `slash-builder/hearth` `docs/protocol.md` (fabric semantics), `docs/messagekit-protocol.md` in this repo (base semantics) |
 
 The hash is recorded machine-readably in
@@ -47,7 +47,20 @@ alongside the `WIRE_PROTOCOL` string and the WebSocket subprotocol id — not
 something this repo does unilaterally, and explicitly **not** folded into
 the kit-extraction push (see the 2026-08-28 extraction-plan ruling).
 
-## What this pin picked up (2026-08-28 re-vendor)
+## What this pin picked up (2026-09-08 re-vendor)
+
+**`TPublish.no_retain` (field 5) — QR-210.** Additive optional bool. When
+true, a publish is delivered live but is not written to the hub's 7-day
+catch-up store. No version bump: field 5 was free and an unset optional
+field moves no golden byte (the golden-vector suite confirms it). This is
+the hard security gate for `payload_type = "signal"` (WebRTC SDP) frames
+per the QR-206 ruling. Canonical change on `slash-builder/hearth`
+(`feat/qr-210-tpublish-no-retain`); the provenance table will re-pin to the
+merged commit once that PR lands. message-kit is the base layer and holds
+no catch-up/retention behavior — this re-vendor is schema-only, so other
+implementations (the hub) stay consistent with canonical.
+
+## What the prior pin picked up (2026-08-28 re-vendor)
 
 The previous pin (`007babb2…`, vendored 2026-08-25 from `fabric-kit`'s own
 copy) was two canonical commits behind. The re-vendor brings in:
