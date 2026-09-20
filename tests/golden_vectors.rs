@@ -42,8 +42,8 @@ use message_kit::messages::{
     DSessionRevoked, DevicePresence, ErrorCode, PairCredentials, PairOutcome, PairStep,
     PairingAttestation, PresenceState, RCatchUp, RError, RHello, RPair, RPairClaimed,
     RPairComplete, RPairInitiated, RPing, RPublish, RRoster, RSubscribe, RUnsubscribe, RVersion,
-    RosterEntry, SessionRevokeReason, TCatchUp, THello, TPair, TPairApprove, TPairClaim,
-    TPairInitiate, TPing, TPublish, TRoster, TSubscribe, TUnsubscribe, TVersion,
+    RetentionClass, RosterEntry, SessionRevokeReason, TCatchUp, THello, TPair, TPairApprove,
+    TPairClaim, TPairInitiate, TPing, TPublish, TRoster, TSubscribe, TUnsubscribe, TVersion,
     TransitionAttestation,
 };
 use message_kit::{decode, encode, Body, Envelope, Kind, MAX_ENVELOPE_BYTES, WIRE_PROTOCOL};
@@ -84,6 +84,7 @@ fn delivery(message_id: &str) -> DDeliver {
         message_id: message_id.into(),
         sender_device_id: "dev-1".into(),
         sender_account_id: "acct-1".into(),
+        retained: false,
         server_time_ms: 1_730_000_000_123,
         payload: b"\x00\x01\x02sealed-ciphertext\xff".to_vec(),
         payload_type: Some("post".into()),
@@ -213,7 +214,8 @@ fn corpus() -> Vec<Vector> {
                 payload: b"\x00\x01\x02sealed-ciphertext\xff".to_vec(),
                 client_message_id: Some("cmid-1".into()),
                 payload_type: Some("bitchain_ref".into()),
-                no_retain: None,
+                retention_class: RetentionClass::Unknown as i32,
+                retention_key: None,
             }),
         ),
         v(
@@ -224,7 +226,8 @@ fn corpus() -> Vec<Vector> {
                 payload: Vec::new(),
                 client_message_id: None,
                 payload_type: None,
-                no_retain: None,
+                retention_class: RetentionClass::Unknown as i32,
+                retention_key: None,
             }),
         ),
         v(

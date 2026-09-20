@@ -116,6 +116,7 @@ async fn public_surface_delivers_over_a_real_local_bus_connection() {
             message_id: "msg-1".into(),
             sender_device_id: "dev-1".into(),
             sender_account_id: "acct-1".into(),
+            retained: false,
             server_time_ms: 0,
             payload: b"hello from an external crate".to_vec(),
             payload_type: None,
