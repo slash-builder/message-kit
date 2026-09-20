@@ -147,6 +147,7 @@ mod tests {
             message_id: "m".into(),
             sender_device_id: "d".into(),
             sender_account_id: "a".into(),
+            retained: false,
             server_time_ms: 0,
             payload: vec![],
             payload_type: None,

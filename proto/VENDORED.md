@@ -14,13 +14,22 @@ the remote-transport seam) — see `docs/messagekit-protocol.md`. The
 Hearth's, implemented by `fabric-kit` and the hub. Both generate from this
 one file; nothing here reduces, renumbers, or extends the oneof.
 
+> **Vendor only from a merged commit SHA on canonical `main` — never a branch
+> name.** This file previously pinned `feat/qr-210-tpublish-no-retain`, an
+> unmerged branch cut from a base that predated hearth PR #3. That branch
+> never landed, and cutting from a stale base silently took field 5 for
+> `optional bool no_retain` while canonical had already assigned it
+> `RetentionClass retention_class`. Both sides decoded without error and
+> **inverted** for values 2 and 3 — see CLUS-87. A branch ref can be rebased,
+> force-pushed, or abandoned; all three are silent. A SHA cannot.
+
 ## Provenance — current pin
 
 | | |
 |---|---|
 | **Canonical repo** | `slash-builder/hearth` (public) |
 | **Canonical path** | `proto/quickring/v1/quickring.proto` |
-| **Canonical commit** | `feat/qr-210-tpublish-no-retain` (QR-210 add; re-pin to the merged commit once hearth's PR lands) |
+| **Canonical commit** | `037a81b852e4b1cd90f5c2b295847f66ae8e92f9` (merged `main`) |
 | **File SHA-256** | `9ded6a9d71f6f60144f89802a99faec96b72990c98634b9606613a294a10d534` |
 | **Vendored** | 2026-09-08 (messaging-architect) |
 | **Companion prose spec** | `slash-builder/hearth` `docs/protocol.md` (fabric semantics), `docs/messagekit-protocol.md` in this repo (base semantics) |

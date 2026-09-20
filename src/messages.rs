@@ -56,7 +56,7 @@ pub use crate::generated::v1::{RHello, RPing, RVersion, THello, TPing, TVersion}
 
 // Topic operations — envelope arms 20–25.
 pub use crate::generated::v1::{
-    RPublish, RSubscribe, RUnsubscribe, TPublish, TSubscribe, TUnsubscribe,
+    RPublish, RSubscribe, RUnsubscribe, RetentionClass, TPublish, TSubscribe, TUnsubscribe,
 };
 
 // Offline catch-up — envelope arms 30–31.

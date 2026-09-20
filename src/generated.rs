@@ -13,6 +13,16 @@
 
 pub(crate) mod v1 {
     // Generated code; keep lints off the include.
-    #![allow(clippy::all, clippy::pedantic, missing_docs)]
+    //
+    // `dead_code` included deliberately: this is a faithful copy of the
+    // canonical schema, so it necessarily carries types no consumer of THIS
+    // crate happens to construct yet (`ErrorDetails`, `RetentionKeyLimit\
+    // Details`, `Detail` — the RError detail types, ratified canonically but
+    // not yet produced here). Trimming the generated module to only what is
+    // currently used would mean the vendored copy is no longer byte-faithful
+    // to canonical, which is the whole property `proto/VENDORED.md` and the
+    // sha256 pin exist to guarantee. Silencing the lint is the right trade;
+    // diverging from canonical to satisfy it is not.
+    #![allow(clippy::all, clippy::pedantic, missing_docs, dead_code)]
     include!(concat!(env!("OUT_DIR"), "/quickring.v1.rs"));
 }

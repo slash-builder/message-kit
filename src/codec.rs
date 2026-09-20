@@ -65,7 +65,8 @@ mod tests {
                 payload: b"hello quickring".to_vec(),
                 client_message_id: Some("cmid-1".into()),
                 payload_type: Some("post".into()),
-                no_retain: None,
+                retention_class: crate::generated::v1::RetentionClass::Unknown as i32,
+                retention_key: None,
             })),
         });
     }
@@ -103,6 +104,7 @@ mod tests {
                 message_id: "msg-1".into(),
                 sender_device_id: "dev-1".into(),
                 sender_account_id: "acct-1".into(),
+                retained: false,
                 server_time_ms: 1_730_000_000_000,
                 payload: b"payload".to_vec(),
                 payload_type: None,

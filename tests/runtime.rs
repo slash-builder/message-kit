@@ -64,6 +64,7 @@ fn d_deliver(message_id: &str) -> Body {
         message_id: message_id.into(),
         sender_device_id: "dev-1".into(),
         sender_account_id: "acct-1".into(),
+        retained: false,
         server_time_ms: 0,
         payload: Vec::new(),
         payload_type: None,
