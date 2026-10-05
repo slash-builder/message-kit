@@ -84,55 +84,69 @@ pipeline {
       // either blocking Publish or being silently skipped.
       parallel {
 
-        stage('linux-amd64') {
-          // Unchanged from the pre-matrix single-leg pipeline: real
-          // fmt/clippy/test/build against the pinned Rust image, on the
-          // Docker-capable linux-build host. Publish depends on this leg.
-          // Runs as root: this kit apt-installs protobuf-compiler at build time.
-          // chown the workspace back to the Jenkins UID at the end so post→cleanWs() can delete it.
-          agent { docker { image RUST_IMAGE; args '-u root'; reuseNode true } }
-          steps {
-            sh '''
-              apt-get update -qq && apt-get install -y -qq protobuf-compiler
-              # Vendored-schema drift gate (ADR-0002): message-kit vendors a
-              # PINNED copy of the canonical quickring.v1 schema and does not
-              # own it. Runs before cargo so a hand-edited .proto fails with an
-              # explanation instead of silently changing generated types.
-              sh scripts/check-vendored-proto.sh
-              rustup component add rustfmt clippy
-              cargo fmt --check
-              cargo clippy --all-targets -- -D warnings
-              cargo test
-              cargo build --release
-            '''
-          }
-          post {
-            always { sh 'chown -R "$(stat -c "%u:%g" "$WORKSPACE/.git")" "$WORKSPACE" 2>/dev/null || true' }
-          }
-        }
+        stage('Linux') {
+          // One parallel branch holding ONE linux-build executor; its two legs run in sequence on it.
+          stages {
+            stage('linux-amd64') {
+              // Unchanged from the pre-matrix single-leg pipeline: real
+              // fmt/clippy/test/build against the pinned Rust image, on the
+              // Docker-capable linux-build host. Publish depends on this leg.
+              // Runs as root: this kit apt-installs protobuf-compiler at build time.
+              // chown the workspace back to the Jenkins UID at the end so post→cleanWs() can delete it.
+              agent { docker { image RUST_IMAGE; args '-u root'; reuseNode true } }
+              steps {
+                sh '''
+                  apt-get update -qq && apt-get install -y -qq protobuf-compiler
+                  # Vendored-schema drift gate (ADR-0002): message-kit vendors a
+                  # PINNED copy of the canonical quickring.v1 schema and does not
+                  # own it. Runs before cargo so a hand-edited .proto fails with an
+                  # explanation instead of silently changing generated types.
+                  sh scripts/check-vendored-proto.sh
+                  rustup component add rustfmt clippy
+                  cargo fmt --check
+                  cargo clippy --all-targets -- -D warnings
+                  cargo test
+                  cargo build --release
+                '''
+              }
+              post {
+                always { sh 'chown -R "$(stat -c "%u:%g" "$WORKSPACE/.git")" "$WORKSPACE" 2>/dev/null || true' }
+              }
+            }
 
-        stage('linux-arm64-cross') {
-          // No native Linux arm64 agent exists yet. Cross-compile on the
-          // amd64 linux-build host instead, via the aarch64-unknown-linux-gnu
-          // target + a cross-linker (gcc-aarch64-linux-gnu) — a real arm64
-          // artifact, produced today, without a dedicated agent. No AF_UNIX
-          // portability problem here: the target OS is still Linux, so
-          // tokio-seqpacket's Unix-only code path is unaffected. Build-only
-          // by design, not a shortcut — running the resulting arm64 binary
-          // would need qemu-user emulation, which this agent doesn't have
-          // set up, so `cargo test` is intentionally not attempted here.
-          agent { docker { image RUST_IMAGE; label 'linux-build'; args '-u root' } }
-          steps {
-            sh '''
-              apt-get update -qq && apt-get install -y -qq protobuf-compiler gcc-aarch64-linux-gnu
-              sh scripts/check-vendored-proto.sh
-              rustup target add aarch64-unknown-linux-gnu
-              export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
-              cargo build --release --target aarch64-unknown-linux-gnu
-            '''
-          }
-          post {
-            always { sh 'chown -R "$(stat -c "%u:%g" "$WORKSPACE/.git")" "$WORKSPACE" 2>/dev/null || true' }
+            stage('linux-arm64-cross') {
+              // No native Linux arm64 agent exists yet. Cross-compile on the
+              // amd64 linux-build host instead, via the aarch64-unknown-linux-gnu
+              // target + a cross-linker (gcc-aarch64-linux-gnu) — a real arm64
+              // artifact, produced today, without a dedicated agent. No AF_UNIX
+              // portability problem here: the target OS is still Linux, so
+              // tokio-seqpacket's Unix-only code path is unaffected. Build-only
+              // by design, not a shortcut — running the resulting arm64 binary
+              // would need qemu-user emulation, which this agent doesn't have
+              // set up, so `cargo test` is intentionally not attempted here.
+              // Runs AFTER the amd64 leg, on the same linux-build node and workspace (reuseNode),
+              // instead of in parallel on a second allocation. The old shape held one linux-build
+              // executor and asked for another, so enough concurrent builds could each hold one and
+              // wait for a second with none free (SOF-57: four builds stuck 190 minutes, 39 queued).
+              // Sequential removes the second request. It builds into its own CARGO_TARGET_DIR, and
+              // because this container runs as root it hands file ownership back afterwards: root-owned
+              // files in a shared target/ blocked the non-root amd64 leg when the two ran in PARALLEL
+              // on one workspace (confirmed on device-kit), which is why they must not overlap.
+              agent { docker { image RUST_IMAGE; args '-u root'; reuseNode true } }
+              environment { CARGO_TARGET_DIR = 'target-aarch64' }
+              steps {
+                sh '''
+                  apt-get update -qq && apt-get install -y -qq protobuf-compiler gcc-aarch64-linux-gnu
+                  sh scripts/check-vendored-proto.sh
+                  rustup target add aarch64-unknown-linux-gnu
+                  export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
+                  cargo build --release --target aarch64-unknown-linux-gnu
+                '''
+              }
+              post {
+                always { sh 'chown -R "$(stat -c "%u:%g" "$WORKSPACE/.git")" "$WORKSPACE" 2>/dev/null || true' }
+              }
+            }
           }
         }
 
