@@ -1,0 +1,11 @@
+# The golden wire vectors are byte-exact protobuf encodings and are compared
+# byte-for-byte against `message_kit::encode`'s output. Any text handling —
+# EOL normalization, whitespace fixing, a merge driver — would silently
+# corrupt them and turn the wire-compat gate into a liar. Mark them binary
+# explicitly rather than trusting auto-detection.
+tests/golden/*.bin binary
+
+# The vendored schema is sha256-pinned (proto/VENDORED.md). EOL normalization
+# would break the pin on a checkout with different core.autocrlf settings.
+proto/quickring/v1/quickring.proto -text
+proto/quickring/v1/quickring.proto.sha256 -text

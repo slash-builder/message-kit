@@ -1,0 +1,74 @@
+[package]
+name = "message-kit"
+version = "0.1.0"
+authors = ["Douglas Lockamy <dlockamy@lockamystudios.com>"]
+edition = "2021"
+description = "messagekit: local IPC base, AF_UNIX SOCK_SEQPACKET router, T/R/D + RError grammar, and the canonical Lockamy Studios message envelope"
+repository = "https://github.com/slash-builder/message-kit"
+license = "Apache-2.0"
+keywords = ["messaging", "ipc", "protobuf", "afunix", "kit"]
+categories = ["network-programming", "asynchronous"]
+# This repo's Jenkinsfile sets CARGO_HOME=$WORKSPACE/.cargo and
+# writes real Nexus credentials there for the publish step, then runs
+# `cargo publish --allow-dirty` from that same directory -- which
+# suppresses cargo's own "untracked files in the package root" warning.
+# Without this exclude, .cargo/credentials.toml (and the downloaded
+# registry cache) would ship inside the published crate, exactly as
+# confirmed live in slash-builder/storage-kit 0.1.1 on Nexus. See that
+# repo's fix/exclude-cargo-dir-from-package PR for the full incident.
+# .cargo/config.toml itself (the Nexus registry index pointer,
+# intentionally git-tracked, no secret) stays included.
+exclude = [".cargo/credentials.toml", ".cargo/registry/", ".cargo/.package-cache", ".cargo/.package-cache-mutate", ".cargo/.global-cache"]
+
+[lib]
+path = "src/lib.rs"
+
+[build-dependencies]
+# Pure-Rust protobuf toolchain — no system `protoc` needed (see build.rs).
+# Matches quickring/fabric-kit's build.rs pattern exactly.
+prost-build = "0.13"
+protox = "0.7"
+
+[dependencies]
+prost = "0.13"
+prost-types = "0.13"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time"] }
+bytes = "1"
+tracing = "0.1"
+thiserror = "1.0"
+async-trait = "0.1"
+# Just `getuid()`/`getgid()`/`getpid()` for `Origin::current_process()` —
+# universal, no socket dependency. See the `tokio-seqpacket` target-table
+# below for why the local-bus transport itself is not a plain dependency.
+libc = "0.2"
+
+# The local `AF_UNIX SOCK_SEQPACKET` bus (`Router::register`/
+# `Router::dial_local`) is a Linux/Android-only OS facility — macOS's own
+# kernel returns `EPROTONOSUPPORT` for `socket(AF_UNIX, SOCK_SEQPACKET, 0)`
+# (confirmed directly against a `getsockopt`-based probe, not inferred from
+# a library error), and no version of `tokio-seqpacket` can change that.
+# `tokio-seqpacket` 0.9.1's own macOS `cfg` arm is additionally broken at
+# compile time regardless (unresolved `getpeereid`/`SOL_LOCAL`/
+# `LOCAL_PEEREPID` imports, `.as_mut_ptr()` on scalars) — see
+# `src/router.rs`'s module doc and CHANGELOG.md for the full story. Scoping
+# the dependency itself to the only OSes where the underlying syscall exists
+# turns a broken universal build into an honest, gated one; `src/router.rs`
+# provides a `cfg(not(...))` fallback for `register`/`dial_local` that
+# returns a clear `Unsupported` error on every other platform, so the crate
+# still builds and the `Router`/`Endpoint` public surface (frozen, v0.1)
+# does not change shape across platforms.
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+# `tokio::net` has no `SOCK_SEQPACKET` support (verified against the
+# pinned tokio version before adding this — see the PR description).
+# `tokio-seqpacket` wraps AF_UNIX SOCK_SEQPACKET for tokio via
+# `AsyncFd`/mio underneath, and its `UCred`/`peer_cred()` gives us
+# SO_PEERCRED for `Origin::Local` for free.
+tokio-seqpacket = "0.9"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full", "test-util"] }
+pretty_assertions = "1.4"
+# Test-only: the vendored-schema pin check (tests/vendored_proto_pin.rs),
+# so `cargo test` enforces the same drift gate CI does. Deliberately a
+# dev-dependency — nothing in the shipped crate hashes anything.
+sha2 = "0.10"

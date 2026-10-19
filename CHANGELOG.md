@@ -1,0 +1,352 @@
+# Changelog
+
+All notable changes to **message-kit** will be documented in this file.
+
+The format is based on
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
+adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Changed
+
+- **Re-vendored the canonical schema (QR-210): `TPublish.no_retain` (field
+  5).** Additive `optional bool`; pin moves to
+  `9ded6a9d71f6f60144f89802a99faec96b72990c98634b9606613a294a10d534`
+  (canonical `slash-builder/hearth` `feat/qr-210-tpublish-no-retain`,
+  re-pin to the merged commit once it lands). Schema-only for message-kit —
+  the base layer holds no catch-up/retention behavior; the field governs
+  whether the hub retains a publish in its 7-day catch-up store, and exists
+  as the security gate for `payload_type = "signal"` WebRTC SDP frames
+  (QR-206 ruling). No golden byte moved (an unset optional field serializes
+  to nothing) — `tests/golden_vectors.rs` and `tests/vendored_proto_pin.rs`
+  both pass. Does not touch the frozen v0.1 public surface.
+
+### Frozen — interface lock, 2026-08-28
+
+**message-kit's v0.1 public surface is frozen.** The lock-queue front
+(spec-kit conformance ABI → storage-kit → design-kit → identity-kit →
+**message-kit**) falls here. Both one-way-door lock blockers are closed:
+server-originate-to-peer (ruled Option B; PR #6) and connection eviction
+(F8, same PR).
+
+**Frozen scope** — the crate-root re-export block in `src/lib.rs` *as a
+whole*, plus the `messages` façade module:
+
+| | |
+|---|---|
+| wire types + codec | `Envelope`, `Body`, `RError`, `ErrorCode`, `Kind`, `encode`, `decode`, `MAX_ENVELOPE_BYTES`, `WIRE_PROTOCOL` |
+| payload façade | the `messages` module (hand-listed, not a glob) |
+| runtime | `Router`, `Endpoint`, `Messenger`, `Handler`, `Origin`, `Address`, `EndpointId`, `DeathNotification`, `MessageError` |
+| local transport | the `AF_UNIX SOCK_SEQPACKET` bus behind `Router::register` / `Router::dial_local` |
+| remote seam | `RemoteTransport` (**trait only**), `Router::remote_inbound()` → `InboundSink`, and the capability gate (`expose_to_remote` / `hide_from_remote`) |
+
+**Behavior is frozen alongside shape**, not just signatures:
+
+- `tag == 0 ⟺ Kind::Delivery`, enforced on every trust-crossing path
+  (local mailbox, both directions of a local-bus connection,
+  `InboundSink::push`) and on the send side before a frame is emitted.
+- One `T*` receives exactly one terminal reply — its `R*` or an `RError`.
+  A handler that returns nothing gets an `RError` synthesized rather than
+  leaving the caller hanging; a gated-out or unroutable `T*` still gets one.
+- **Tag namespaces are per-connection per direction**: classify by direction
+  *before* correlating, so a peer-originated `T*` is never swallowed by a
+  colliding outstanding tag of ours, and only a terminal body can ever
+  resolve a pending tag.
+- An unrecognized `EndpointId` is `NoRoute` and **never** falls through to
+  the remote transport; "hidden" and "absent" are indistinguishable to an
+  off-box peer.
+- No read loop awaits a handler inline — the cross-context blocking call
+  this protocol exists to reject.
+- Ordering is per-sender FIFO, never stronger.
+
+**Deliberately outside the freeze:** the remote-transport *provider* (the
+Hearth daemon, QR-15 — v0.1 ships the seam, not an implementation), the
+QR-33 package rename, directed off-box addressing (a future `Address`
+variant — hence `#[non_exhaustive]`), topic-grammar validation, catch-up /
+presence / pairing *semantics*, endpoint discovery, and any second wire
+format. Full list: `docs/messagekit-protocol.md` §10.
+
+**How the lock bar is met** (external conformance suite through public
+re-exports only — the PR #2 lesson): `tests/golden_vectors.rs`,
+`tests/server_originate.rs`, `tests/runtime.rs`,
+`tests/public_api_smoke.rs` and `tests/vendored_proto_pin.rs` all live in
+`tests/` and link the crate externally, seeing nothing but `lib.rs`'s
+public surface. `crate::generated` stays private.
+
+### Fixed
+
+- **The crate now actually builds on macOS.** `tokio-seqpacket` was a
+  plain, universal `[dependencies]` entry, but the local `AF_UNIX
+  SOCK_SEQPACKET` bus it backs is a Linux/Android-only OS facility — macOS's
+  own kernel returns `EPROTONOSUPPORT` for
+  `socket(AF_UNIX, SOCK_SEQPACKET, 0)` (confirmed directly against a probe
+  program, not inferred from a library error), and `tokio-seqpacket` 0.9.1's
+  own macOS `cfg` arm is separately, genuinely broken at compile time
+  regardless (unresolved `getpeereid`/`SOL_LOCAL`/`LOCAL_PEEREPID` imports,
+  `.as_mut_ptr()` on scalar types) — flagged already in `ci/cross-platform-
+  build-matrix` (PR #11) but never fixed there. `tokio-seqpacket` is now a
+  `[target.'cfg(any(target_os = "linux", target_os = "android"))'.
+  dependencies]` entry instead. `Origin::current_process()` no longer needs
+  the crate at all (it only ever called `libc::getuid()`/`getpid()`
+  internally; now inlined directly with a plain `libc` dependency).
+  `Router::register`/`Router::dial_local`/`Router::disconnect` keep their
+  frozen v0.1 signatures on every platform — the real local-bus
+  implementation is unchanged on Linux/Android, and every other platform
+  gets an immediate, honest `MessageError::Io` (`ErrorKind::Unsupported`)
+  instead of a build that cannot compile. `tests/runtime.rs`,
+  `tests/server_originate.rs`, and `tests/public_api_smoke.rs` (all
+  exclusively exercise a live local-bus connection) are gated the same way,
+  so `cargo test` reports them as genuinely absent on an unsupported
+  platform rather than failing against a fallback that can only ever error.
+  **Downstream note:** this fix lands here first; `fabric-kit` and
+  Courier each need their own dependency bump once this
+  publishes to Nexus before it reaches them.
+
+### Added
+
+- **`docs/messagekit-protocol.md` — the base wire contract**, previously a
+  standing gap. Normative for the base layer: the envelope and its framing,
+  the T/R/D grammar and the `RError` *mechanism* (as distinct from the
+  fabric's error *catalogue*), tag correlation — including
+  **per-direction tag namespaces**, stated as wire semantics rather than
+  left as an implementation note — the addressing model and the exact limit
+  of location transparency, the `AF_UNIX SOCK_SEQPACKET` local transport,
+  the remote-transport-provider seam and its capability gate, wire-format
+  evolution rules, and an explicit list of what v0.1 deliberately does not
+  contain.
+- **`tests/golden_vectors.rs` + `tests/golden/*.bin` — the wire-compat
+  gate.** A fixed corpus covering **every** envelope arm (all 24, plus both
+  nested step-oneofs in every arm, optional fields set and unset, empty and
+  populated repeated fields, zero-valued and non-zero enums, and the
+  empty-body degenerate cases). Each vector must encode byte-identically to
+  its committed golden and decode back to the identical value. An arm added
+  to the schema makes the suite **fail to compile** (the coverage guard
+  matches `Body` deliberately without a wildcard), so the corpus cannot
+  silently fall behind the schema. This is the gate `fabric-kit`'s
+  extraction onto message-kit (QR-13) sits behind: the invariant that must
+  hold is not "it compiles" but "the bytes did not move".
+
+- **Vendored-schema drift gate.** `scripts/check-vendored-proto.sh`
+  (offline sha256 pin check, wired into the Jenkinsfile's `Build & Test`
+  stage ahead of cargo, plus `make proto-check`) and
+  `tests/vendored_proto_pin.rs` (the same check from `cargo test`, so
+  `make test` catches it without CI). message-kit is a **conforming
+  implementation** of the canonical `quickring.v1` schema, not its owner
+  (ADR-0002); a hand-edited vendored `.proto` now fails loudly with the
+  re-vendor procedure in the failure text instead of silently changing
+  generated types. `scripts/check-vendored-proto.sh --remote` additionally
+  reports whether canonical HEAD has moved ahead of the pin — informational,
+  never a failure, because a pinned vendor is the point.
+
+- **A local-bus connection is now addressable from both ends.** Every
+  connection *accepted* on a registered `Endpoint`'s socket is allocated an
+  `EndpointId` and registered in the route table, exactly as a dialed one
+  already was — so a registered `Handler` can originate a `T*`, or the
+  protocol's canonical later-`D*` (`DPairResult` on tag 0), back to the
+  peer that connected to it. Previously the accept side had a `pending` map
+  but nothing named the connection, so a server could do exactly one thing:
+  return one terminal reply, inline, from `handle()`. Ruled by the
+  messaging-architect
+  (Option B).
+- `Router::disconnect(EndpointId) -> bool` — deliberately close a local-bus
+  connection, dialed or accepted, from either end. Idempotent; `false` for
+  an id that names no live connection.
+- `Origin::local`, `Origin::local_peer`, `Origin::peer()` — constructors and
+  accessor, so a downstream crate can build an `Origin` for its own
+  `Handler` unit tests now that the `Local` variant is `#[non_exhaustive]`.
+- `messages` module: a curated, hand-listed façade over the vendored
+  `quickring.v1` payload types (`TPing`, `RPing`, `TVersion`, `TPair`,
+  `DDeliver`, ...). Corrects a gap in the interface spec's original §4
+  re-export list (messaging-architect review
+  #pullrequestreview-5030586439 §2): previously the only `Body` value an
+  external caller could construct was `Body::RError`, which the router
+  never treats as a request awaiting a reply — the crate was unusable
+  for its stated purpose from outside itself. `crate::generated` stays
+  private; `message_kit::messages::*` paths are the stable surface and
+  survive QR-33's proto-package rename unchanged.
+- `MessageError::GrammarViolation` — returned by `Messenger::deliver`/
+  `request` when a body's `Kind` doesn't match what the method accepts
+  (`Kind::Delivery` / `Kind::Request` respectively), before it reaches a
+  socket or the local dispatch mailbox.
+- The T/R/D grammar's `tag == 0 ⟺ Kind::Delivery` biconditional is now
+  enforced by the router itself — on the local mailbox, both directions
+  of the local-bus connection, and `InboundSink::push` — not just
+  documented. A violation on `tag != 0` gets one synthesized
+  `RError(MALFORMED_ENVELOPE)` back; on `tag == 0` it is logged and
+  dropped, never answered on tag 0.
+- `Router::register` is now fallible (`Result<Endpoint, MessageError>`);
+  the local-bus runtime directory is created lazily on first `register`
+  rather than in `Router::new`, which stays infallible and panic-free.
+
+### Changed
+
+- **Re-vendored the canonical schema from its new home,
+  `slash-builder/hearth` @ `935712a`** (sha256 `ea45cdd9…`, was
+  `007babb2…`). The canonical schema moved out of `quickring/quickring.me`
+  on 2026-08-22 (`quickring.me@53bf891`) — that repo's `main` no longer has
+  a `proto/` directory, so every pointer at it, including ADR-0002's own
+  text and `fabric-kit`'s `proto/VENDORED.md`, is stale. Two upstream
+  changes came with the re-vendor, **neither of which moves a byte any
+  conforming implementation emits today** (proved by the golden-vector
+  suite):
+  - `RVersion.server_version` (field 4) now carries its **ratified**
+    normative text: diagnostic only, MUST NOT drive protocol behavior
+    (only `version`, field 1, governs negotiation), unauthenticated so no
+    trust decision may rest on it, empty renders as "unknown" and never as
+    malformed, opaque display string (RECOMMENDED `"<semver>+<shortsha>"`,
+    SHOULD stay ≤ 64 bytes). The field itself already existed in the old
+    pin; the ratification is what was missing.
+  - `TSubscribe.since_ms` (field 2) is now `reserved` (QR-134): a
+    subscription is **always forward-only**, and catch-up across a gap is
+    `TCatchUp`'s job and `TCatchUp`'s alone — one catch-up path, not two.
+    No message-kit code referenced it. `TCatchUp.since_ms`, a different
+    message, is untouched.
+
+  message-kit and `fabric-kit` are consequently no longer byte-identical to
+  each other; message-kit is now the copy that matches canonical, and
+  `fabric-kit`'s copy disappears when it re-bases onto published
+  message-kit (QR-13). See `proto/VENDORED.md`.
+- **Breaking (pre-1.0, unreleased):** `Origin::Local` gained a
+  `peer: Option<EndpointId>` field — the handler's addressable back-channel
+  to the sender. `Some(id)` for anything that arrived over a real local-bus
+  connection (either side of it); `None` for in-process dispatch, where
+  there is genuinely no connection and no sender identity to address back.
+  `Origin` stays `Copy + Eq`: an `EndpointId` is an **address**, not a
+  resource, which is what lets a handler keep it and use it long after
+  `handle()` returned — the lifetime the pairing flow actually needs.
+  `Origin::Remote` deliberately carries no peer: `EndpointId` is a strictly
+  process-local namespace and cannot name an off-box object.
+- **Breaking (pre-1.0, unreleased):** the `Origin::Local` *variant* is now
+  `#[non_exhaustive]` as well as the enum. Enum-level `#[non_exhaustive]`
+  (added earlier) protects against a new *variant*; it does nothing for a
+  new *field*, which is exactly what this release adds. Construct with
+  `Origin::local`/`Origin::local_peer`; match with `Origin::Local { uid, .. }`.
+  Future fields are now additive.
+- **Tag namespaces are per-connection *per direction*.** Both ends of a
+  connection allocate tags from their own counter starting at 1, so the
+  same integer names two unrelated exchanges at once. The receive paths
+  (local bus and `InboundSink::push`) now classify by direction *before*
+  consulting `pending`: only a terminal body (`R*`/`RError`) is a reply to
+  something this side originated, so only a terminal body is ever
+  correlated. A peer-originated `T*` is dispatched and answered normally
+  even if its tag equals one we have outstanding. Previously `pending` was
+  consulted first, so a peer's legitimate `T*` on a colliding tag was
+  logged as a grammar violation and dropped — the peer never received its
+  one terminal reply. Only reachable once both ends could originate, which
+  is why it is settled here. This also *strengthens* the earlier rule that
+  only a terminal body may resolve a pending tag: there is now no path by
+  which a non-terminal body can.
+- **The local-bus read loop no longer awaits `handle()`.** Each connection
+  gained a dispatch mailbox and task, the same shape the in-process path
+  got earlier. Without this, the newly-granted ability to originate from a
+  handler was unusable: a handler issuing a `T*` back over its own
+  connection blocked the very loop that had to read the `R*` — the
+  cross-context blocking call this protocol exists to reject. Ordering
+  stays per-sender FIFO, never stronger. No public signatures changed.
+- **`bus_conns` now evicts (F8).** A connection removes itself from the
+  route table when it ends — EOF, transport error, or `Router::disconnect`
+  — through the one connection loop both ends share, and `Endpoint::drop`
+  evicts its accepted connections synchronously. Previously the map was
+  insert-only: a dead dialed connection's entry persisted forever, leaking
+  over many dial/die cycles. Addressing a dead connection is now
+  `MessageError::NoRoute` rather than a live-looking handle whose every
+  send fails. `dial_local` deliberately still returns a bare `EndpointId`
+  rather than an RAII handle — an accepted connection has no caller to hold
+  one, so an RAII dial side would reintroduce the accept/dial asymmetry
+  this design exists to remove.
+- `RemoteTransport` providers must be able to have more than one
+  `InboundSink::push` in flight. `push` awaits the target handler, and that
+  handler may now originate — including a remote `T*` whose `R*` can only
+  arrive through a different `push` call. Documented on `push`.
+- **Breaking (pre-1.0, unreleased):** `Router::dial_local`'s signature
+  changed from `dial_local(id: EndpointId, path) -> Result<(), _>` to
+  `dial_local(path, handler: H) -> Result<EndpointId, MessageError>`.
+  The old signature let a caller choose the peer's `EndpointId`, which
+  is allocated from a per-`Router` counter and could silently collide
+  with the dialer's own ids, misrouting to the dialer's own handler
+  instead of the peer with no error. `dial_local` now always allocates
+  and returns a fresh id from the same counter `register` uses, and the
+  connection is bidirectional — the caller supplies a `Handler` for
+  whatever the peer pushes back, the same shape `register` already took.
+- **Breaking (pre-1.0, unreleased):** `InboundSink::push` changed from
+  `push(target, frame) -> Result<(), MessageError>` (which sent the
+  reply itself, addressed at the *local* target rather than the
+  originating off-box session) to
+  `push(target, frame) -> Result<Option<Bytes>, MessageError>`, which
+  returns the one terminal reply frame for the caller (the
+  `RemoteTransport` provider) to send back down the session it received
+  the request on. See `InboundSink::push`'s doc for the full contract.
+- `Address` is now `#[non_exhaustive]`. An unrecognized
+  `Address::Endpoint(id)` always resolves to `MessageError::NoRoute` —
+  it never falls through to the configured `RemoteTransport`, which was
+  a silent-misroute risk for a stale or typo'd id.
+- In-process dispatch (`Messenger::deliver`/`request` against a locally
+  registered endpoint) now goes through a per-endpoint mailbox and
+  dispatch task instead of calling the handler inline on the caller's
+  task. `deliver()` now returns once the message is enqueued, not once
+  the handler has finished running — the local path's ordering guarantee
+  is per-sender FIFO, matching the bus and remote paths, not a stronger
+  synchronous guarantee callers should have relied on. No public
+  signatures changed for this fix.
+- A pending-tag collision now returns `MessageError::TagInUse` instead of
+  silently evicting the original pending entry (which previously failed
+  the original, well-behaved caller).
+- Only a terminal body (`Kind::Response`/`Kind::Error`) can resolve a
+  pending request tag, so a peer cannot answer a `TPing` with a `TPing`
+  and have the caller receive a request as its reply. *(Superseded in the
+  same Unreleased cycle by the per-direction tag-namespace rule above: a
+  non-terminal body on a pending tag is no longer dropped as a grammar
+  violation — it is a legitimate peer-originated message in the peer's own
+  tag namespace and is dispatched. The invariant this bullet protects is
+  unchanged and now holds by construction.)*
+
+### Notes
+
+- **`Body` is not exhaustively source-additive.** `Body` is a generated
+  `oneof`; adding a new envelope arm to the vendored schema is purely
+  additive on the *wire*, but because `Body`'s concrete payload types are
+  now part of this crate's public surface (via `messages`), adding an arm
+  is source-breaking for any downstream `match` on `Body` without a `_ =>`
+  wildcard. This asymmetry is deliberate and locked — see `src/messages.rs`.
+- `ENDPOINT_UNREACHABLE = 14`, for a gated/unroutable `T*`'s synthesized
+  `RError`, is **ratified** by data-architect (`ErrorCode` lives in the
+  vendored wire schema, not this crate — see the stopgap note in `src/router.rs`)
+  but does not land in this repo yet: `message-kit` is a conforming
+  implementation of the canonical `quickring.me` schema, not its owner
+  (ADR-0002), so the value must land there first, then re-vendor through
+  `fabric-kit`/`hub`, then here. Per the same ruling, the interim stopgap
+  is `ErrorCode::TemporarilyUnavailable` (not `Internal`, as the
+  messaging-architect's original review suggested — `Internal` means
+  "hub-side bug, report to ops," and this path is a routine event any
+  unauthenticated remote peer can trigger) — see `src/router.rs`'s
+  `UNROUTABLE_TARGET_CODE`/`endpoint_unreachable_error`.
+
+- Initial scaffold: `message-kit` Rust crate (local IPC framework with
+  a pluggable remote-transport seam).
+- `proto/v1/envelope.proto` — stub Envelope + RError + ErrorCode enum;
+  full message set lands under DEV-2.
+- `build.rs` — prost-build hook (commented out until the proto is
+  fleshed out).
+- Public module surface: `envelope`, `codec`, `transport`, `router`,
+  `messenger`, `lifecycle`, `error`.
+- `RemoteTransport` trait for the capability-gated off-box transport
+  plug-in.
+- `Router` stub.
+- `MessageError` with `Transport`, `Decode`, `NoRoute`,
+  `NotImplemented`, `Io` variants.
+- `Jenkinsfile` for the studio's internal Jenkins (build → test →
+  publish to Nexus cargo-hosted on tagged releases); installs
+  `protobuf-compiler` for prost-build.
+- `Makefile` with `all`, `build`, `lint`, `test`, `fmt`, `check`,
+  `publish` targets.
+- Project documentation: `README.md`, `CONTRIBUTING.md`,
+  `CODE_OF_CONDUCT.md`, `.github/CODEOWNERS`, this `CHANGELOG.md`.
+
+### Notes
+
+- Concrete transports (local AF_UNIX listener, the router internals,
+  the handler API, and the lifecycle subsystem) are stubs. The protocol
+  shape (Envelope + T/R/D + RError) is locked.
+
+[Unreleased]: https://github.com/slash-builder/message-kit/commits/main
