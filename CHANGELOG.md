@@ -8,6 +8,25 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **`runtime` cargo feature, on by default (CLUS-163; ADR-0007's required
+  follow-up).** The local-bus runtime (`Router`, `Endpoint`, `InboundSink`,
+  `Messenger`, `Handler`, `Origin`, `Address`, `EndpointId`,
+  `DeathNotification`, `RemoteTransport` and the `AF_UNIX SOCK_SEQPACKET` bus)
+  and its dependencies (`tokio`, `tokio-seqpacket`, `async-trait`, `libc`,
+  `tracing`) now sit behind it. The wire layer (`Envelope`/`Body`/`RError`/
+  `ErrorCode`/`Kind`, `encode`/`decode`, `MAX_ENVELOPE_BYTES`,
+  `WIRE_PROTOCOL`, `MessageError`, `messages`) is always compiled. A client
+  that only speaks the wire uses
+  `message-kit = { version = "0.1", default-features = false }` and its tree
+  is `prost` + `bytes` + `thiserror` only. **Not breaking:** the feature is
+  default-on, so existing consumers see the identical surface, module paths
+  and behaviour; no frozen item moved. `scripts/check-wire-only.sh` (wired into
+  the Jenkinsfile and `make wire-only-check`) fails if the wire-only tree
+  regains any runtime dependency. Side effect worth knowing: the wire layer
+  has no `AF_UNIX` dependency, so it should build on Windows and macOS.
+
 ### Changed
 
 - **Re-vendored the canonical schema (QR-210): `TPublish.no_retain` (field

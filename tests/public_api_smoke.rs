@@ -2,7 +2,7 @@
 // SOCK_SEQPACKET` connection via `Router::register`/`Router::dial_local`,
 // which only exists on Linux/Android (see `message_kit::router`'s module
 // doc — macOS's kernel has no `SOCK_SEQPACKET` support at all).
-#![cfg(any(target_os = "linux", target_os = "android"))]
+#![cfg(all(feature = "runtime", any(target_os = "linux", target_os = "android")))]
 
 //! A narrower companion to `tests/runtime.rs`, run as a genuinely external
 //! crate (this file, like `tests/runtime.rs`, cannot see

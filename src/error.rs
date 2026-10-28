@@ -48,9 +48,9 @@ pub enum MessageError {
     NotExposed,
 
     /// The T/R/D grammar (interface spec §1) was violated on the *send*
-    /// side: [`crate::messenger::Messenger::deliver`] was handed a body
+    /// side: `Messenger::deliver` was handed a body
     /// that doesn't classify as [`crate::envelope::Kind::Delivery`], or
-    /// [`crate::messenger::Messenger::request`] was handed a body that
+    /// `Messenger::request` was handed a body that
     /// doesn't classify as [`crate::envelope::Kind::Request`]. Added per
     /// the messaging-architect's review
     /// (#pullrequestreview-5030586439 §1e) — additive to this enum, the
