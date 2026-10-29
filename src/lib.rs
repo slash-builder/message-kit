@@ -59,11 +59,12 @@
 //!
 //! | | |
 //! |---|---|
-//! | wire types + codec | [`Envelope`], [`Body`], [`RError`], [`ErrorCode`], [`Kind`], [`encode`], [`decode`], [`MAX_ENVELOPE_BYTES`], [`WIRE_PROTOCOL`] |
+//! | wire types + codec | [`Envelope`], [`Body`], [`RError`], [`ErrorCode`], [`Kind`], [`encode`], [`decode`], [`MAX_ENVELOPE_BYTES`], [`WIRE_PROTOCOL`], [`MessageError`] |
 //! | payload façade | the [`messages`] module, hand-listed (see its doc) |
-//! | runtime | [`Router`], [`Endpoint`], [`Messenger`], [`Handler`], [`Origin`], [`Address`], [`EndpointId`], [`DeathNotification`], [`MessageError`] |
-//! | local transport | the `AF_UNIX SOCK_SEQPACKET` bus behind [`Router::register`] / [`Router::dial_local`] |
-//! | remote seam | [`RemoteTransport`] (the **trait only**) and [`Router::remote_inbound`] → [`InboundSink`], plus the capability gate ([`Router::expose_to_remote`] / [`Router::hide_from_remote`]) |
+//! | runtime | `Router`, `Endpoint`, `Messenger`, `Handler`, `Origin`, `Address`, `EndpointId`, `DeathNotification` |
+//! | local transport | the `AF_UNIX SOCK_SEQPACKET` bus behind `Router::register` / `Router::dial_local` |
+//! | remote seam | `RemoteTransport` (the **trait only**) and `Router::remote_inbound` → `InboundSink`, plus the capability gate (`Router::expose_to_remote` / `Router::hide_from_remote`) |
+//! | feature surface | the `runtime` feature name, its **default-on** status, and the wire-only (`default-features = false`) set: every wire-layer item above plus the [`messages`] module. Removing or renaming any of these, moving one behind a feature, or turning the default off is a breaking change (0.2.0) |
 //!
 //! **Behavior is frozen alongside shape**, not just signatures. In
 //! particular: the `tag == 0 ⟺ Kind::Delivery` biconditional is enforced on
@@ -71,7 +72,7 @@
 //! with a synthesized `RError` rather than a hang; tag namespaces are
 //! per-connection **per direction** (classify by direction *before*
 //! correlating — `docs/messagekit-protocol.md` §3.2); an unrecognized
-//! [`EndpointId`] is [`MessageError::NoRoute`] and never falls through to
+//! `EndpointId` is [`MessageError::NoRoute`] and never falls through to
 //! the remote transport; a gated-out and an unregistered endpoint are
 //! indistinguishable to an off-box peer; and no read loop ever awaits a
 //! handler inline.
@@ -80,7 +81,7 @@
 //!
 //! The remote-transport **provider** (the Hearth daemon, QR-15 — v0.1 ships
 //! the seam, not an implementation); the QR-33 package rename; directed
-//! off-box addressing (it arrives as a new [`Address`] variant, which is why
+//! off-box addressing (it arrives as a new `Address` variant, which is why
 //! that enum is `#[non_exhaustive]`); topic-grammar validation (the
 //! fabric's); catch-up / presence / pairing *semantics* (the fabric's — the
 //! base layer carries their envelopes without interpreting them); endpoint

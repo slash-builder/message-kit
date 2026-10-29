@@ -27,20 +27,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   regains any runtime dependency. Side effect worth knowing: the wire layer
   has no `AF_UNIX` dependency, so it should build on Windows and macOS.
 
-### Changed
-
-- **Re-vendored the canonical schema (QR-210): `TPublish.no_retain` (field
-  5).** Additive `optional bool`; pin moves to
-  `9ded6a9d71f6f60144f89802a99faec96b72990c98634b9606613a294a10d534`
-  (canonical `slash-builder/hearth` `feat/qr-210-tpublish-no-retain`,
-  re-pin to the merged commit once it lands). Schema-only for message-kit —
-  the base layer holds no catch-up/retention behavior; the field governs
-  whether the hub retains a publish in its 7-day catch-up store, and exists
-  as the security gate for `payload_type = "signal"` WebRTC SDP frames
-  (QR-206 ruling). No golden byte moved (an unset optional field serializes
-  to nothing) — `tests/golden_vectors.rs` and `tests/vendored_proto_pin.rs`
-  both pass. Does not touch the frozen v0.1 public surface.
-
 ### Frozen — interface lock, 2026-08-28
 
 **message-kit's v0.1 public surface is frozen.** The lock-queue front
@@ -54,11 +40,12 @@ whole*, plus the `messages` façade module:
 
 | | |
 |---|---|
-| wire types + codec | `Envelope`, `Body`, `RError`, `ErrorCode`, `Kind`, `encode`, `decode`, `MAX_ENVELOPE_BYTES`, `WIRE_PROTOCOL` |
+| wire types + codec | `Envelope`, `Body`, `RError`, `ErrorCode`, `Kind`, `encode`, `decode`, `MAX_ENVELOPE_BYTES`, `WIRE_PROTOCOL`, `MessageError` |
 | payload façade | the `messages` module (hand-listed, not a glob) |
-| runtime | `Router`, `Endpoint`, `Messenger`, `Handler`, `Origin`, `Address`, `EndpointId`, `DeathNotification`, `MessageError` |
+| runtime | `Router`, `Endpoint`, `Messenger`, `Handler`, `Origin`, `Address`, `EndpointId`, `DeathNotification` |
 | local transport | the `AF_UNIX SOCK_SEQPACKET` bus behind `Router::register` / `Router::dial_local` |
 | remote seam | `RemoteTransport` (**trait only**), `Router::remote_inbound()` → `InboundSink`, and the capability gate (`expose_to_remote` / `hide_from_remote`) |
+| feature surface | the `runtime` feature name, its default-on status, and the wire-only (`default-features = false`) set (the wire rows above plus `messages`), per the messaging-architect ruling on CLUS-163. Removing or renaming any of these, moving one behind a feature, or turning the default off needs 0.2.0 |
 
 **Behavior is frozen alongside shape**, not just signatures:
 
