@@ -143,8 +143,17 @@ pipeline {
                   cargo build --release --target aarch64-unknown-linux-gnu
                 '''
               }
+              // post runs inside the same root container, on success AND failure. Remove the arm64 build dir
+              // first: this workspace is shared with the Publish stage, and `cargo publish --allow-dirty` would
+              // package an untracked target-aarch64/ (Cargo.toml `exclude` is the second line of defence).
+              // Then hand ownership back so post->cleanWs() can delete the workspace.
               post {
-                always { sh 'chown -R "$(stat -c "%u:%g" "$WORKSPACE/.git")" "$WORKSPACE" 2>/dev/null || true' }
+                always {
+                  sh '''
+                    rm -rf "$WORKSPACE/target-aarch64" || true
+                    chown -R "$(stat -c "%u:%g" "$WORKSPACE/.git")" "$WORKSPACE" 2>/dev/null || true
+                  '''
+                }
               }
             }
           }

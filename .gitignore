@@ -19,3 +19,6 @@ target
 #  and can be added to the global gitignore or merged into this file.  For a more nuclear
 #  option (not recommended) you can uncomment the following to ignore the entire idea folder.
 #.idea/
+
+# Jenkins arm64 cross-compile build dir (CARGO_TARGET_DIR)
+target-aarch64/
