@@ -5,7 +5,7 @@
 // in-process-only tests here are also gated with the rest for simplicity —
 // `tests/golden_vectors.rs` and `tests/vendored_proto_pin.rs` remain
 // unconditional (they exercise the codec/schema, not the local bus).
-#![cfg(any(target_os = "linux", target_os = "android"))]
+#![cfg(all(feature = "runtime", any(target_os = "linux", target_os = "android")))]
 
 //! Runtime-slice behavioral suite: `Router`/`Messenger`/`Handler`/
 //! `Origin`/`RemoteTransport`/`DeathNotification` exercised against a real

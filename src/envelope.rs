@@ -35,7 +35,7 @@ pub enum Kind {
 impl Kind {
     /// Whether `tag` is grammatically legal for this `Kind` — the
     /// biconditional `tag == 0 ⟺ Kind::Delivery` (interface spec §1).
-    /// Enforced by the [`crate::router::Router`], on both the local mailbox
+    /// Enforced by the `Router` (feature `runtime`), on both the local mailbox
     /// and the wire, per the messaging-architect's review
     /// (#pullrequestreview-5030586439 §1e): a `Request`/`Response`/`Error`
     /// body is only legal with `tag != 0`; a `Delivery` body is only legal

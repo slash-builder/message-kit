@@ -106,6 +106,12 @@ pipeline {
                   cargo fmt --check
                   cargo clippy --all-targets -- -D warnings
                   cargo test
+                  # CLUS-163: the wire layer must stand without the local-bus
+                  # runtime (default-features = false), and its dependency tree
+                  # must stay free of tokio / tokio-seqpacket / async-trait / libc.
+                  sh scripts/check-wire-only.sh
+                  cargo clippy --no-default-features --all-targets -- -D warnings
+                  cargo test --no-default-features
                   cargo build --release
                 '''
               }
