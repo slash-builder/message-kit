@@ -23,6 +23,24 @@ exclude = [".cargo/credentials.toml", ".cargo/registry/", ".cargo/.package-cache
 [lib]
 path = "src/lib.rs"
 
+[features]
+# CLUS-163 (ADR-0007's required follow-up). `runtime` is the DeviceNix local-bus
+# runtime: `Router`, `Messenger`, `Handler`, `Origin`, `Address`,
+# `DeathNotification`, the `RemoteTransport` seam, and the `AF_UNIX
+# SOCK_SEQPACKET` bus under them. It is ON by default, so every existing
+# consumer (`message-kit = "0.1"`) sees exactly the surface it has today.
+#
+# The wire layer (`Envelope`/`Body`/`RError`/`ErrorCode`/`Kind`, `encode`/
+# `decode`, `MAX_ENVELOPE_BYTES`, `WIRE_PROTOCOL`, `MessageError`, and the
+# `messages` facade) is ALWAYS compiled. A client that only speaks the wire
+# (the Quickring hub, fabric-kit, Courier's Apple targets) depends on it with
+# `default-features = false` and gets none of tokio, tokio-seqpacket,
+# async-trait or libc in its tree. Cargo features can only add, so "wire-only"
+# is spelled as the absence of the default feature rather than a feature of its
+# own. `scripts/check-wire-only.sh` enforces the dependency claim.
+default = ["runtime"]
+runtime = ["dep:tokio", "dep:async-trait", "dep:libc", "dep:tokio-seqpacket", "dep:tracing"]
+
 [build-dependencies]
 # Pure-Rust protobuf toolchain — no system `protoc` needed (see build.rs).
 # Matches quickring/fabric-kit's build.rs pattern exactly.
@@ -32,15 +50,15 @@ protox = "0.7"
 [dependencies]
 prost = "0.13"
 prost-types = "0.13"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time"], optional = true }
 bytes = "1"
-tracing = "0.1"
+tracing = { version = "0.1", optional = true }
 thiserror = "1.0"
-async-trait = "0.1"
+async-trait = { version = "0.1", optional = true }
 # Just `getuid()`/`getgid()`/`getpid()` for `Origin::current_process()` —
 # universal, no socket dependency. See the `tokio-seqpacket` target-table
 # below for why the local-bus transport itself is not a plain dependency.
-libc = "0.2"
+libc = { version = "0.2", optional = true }
 
 # The local `AF_UNIX SOCK_SEQPACKET` bus (`Router::register`/
 # `Router::dial_local`) is a Linux/Android-only OS facility — macOS's own
@@ -63,7 +81,7 @@ libc = "0.2"
 # `tokio-seqpacket` wraps AF_UNIX SOCK_SEQPACKET for tokio via
 # `AsyncFd`/mio underneath, and its `UCred`/`peer_cred()` gives us
 # SO_PEERCRED for `Origin::Local` for free.
-tokio-seqpacket = "0.9"
+tokio-seqpacket = { version = "0.9", optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["full", "test-util"] }

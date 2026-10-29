@@ -30,8 +30,8 @@ one file; nothing here reduces, renumbers, or extends the oneof.
 | **Canonical repo** | `slash-builder/hearth` (public) |
 | **Canonical path** | `proto/quickring/v1/quickring.proto` |
 | **Canonical commit** | `037a81b852e4b1cd90f5c2b295847f66ae8e92f9` (merged `main`) |
-| **File SHA-256** | `9ded6a9d71f6f60144f89802a99faec96b72990c98634b9606613a294a10d534` |
-| **Vendored** | 2026-09-08 (messaging-architect) |
+| **File SHA-256** | `3823559f39fbe8ea913b47ded15ed077c1deb58ea7c00c43e830d082c3ace5b8` |
+| **Vendored** | 2026-09-20 (CLUS-87, PR #16) |
 | **Companion prose spec** | `slash-builder/hearth` `docs/protocol.md` (fabric semantics), `docs/messagekit-protocol.md` in this repo (base semantics) |
 
 The hash is recorded machine-readably in
@@ -56,18 +56,18 @@ alongside the `WIRE_PROTOCOL` string and the WebSocket subprotocol id — not
 something this repo does unilaterally, and explicitly **not** folded into
 the kit-extraction push (see the 2026-08-28 extraction-plan ruling).
 
-## What this pin picked up (2026-09-08 re-vendor)
+## What this pin picked up (re-vendor from `037a81b`)
 
-**`TPublish.no_retain` (field 5) — QR-210.** Additive optional bool. When
-true, a publish is delivered live but is not written to the hub's 7-day
-catch-up store. No version bump: field 5 was free and an unset optional
-field moves no golden byte (the golden-vector suite confirms it). This is
-the hard security gate for `payload_type = "signal"` (WebRTC SDP) frames
-per the QR-206 ruling. Canonical change on `slash-builder/hearth`
-(`feat/qr-210-tpublish-no-retain`); the provenance table will re-pin to the
-merged commit once that PR lands. message-kit is the base layer and holds
-no catch-up/retention behavior — this re-vendor is schema-only, so other
-implementations (the hub) stay consistent with canonical.
+**`TPublish.retention_class` (field 5) is `RetentionClass`** (`UNKNOWN`=0,
+`EPHEMERAL`=1, `LAST_VALUE`=2, `HISTORY`=3; `UNKNOWN` resolves to `HISTORY`),
+with `TPublish.retention_key` for last-value slots. Alongside it: the
+`DDeliver.retained` flag (a retained last-value delivery at subscribe) and the
+typed `ErrorDetails` arm for error payloads. Canonical assigned field 5 to
+`retention_class`; an earlier vendored copy briefly carried an unmerged
+`optional bool no_retain` there instead (CLUS-87, PR #16), which decoded
+without error but inverted for values 2 and 3. **There is no `no_retain`
+field in canonical.** Schema-only for message-kit: the base layer holds no
+catch-up/retention behavior, and no golden byte moved.
 
 ## What the prior pin picked up (2026-08-28 re-vendor)
 

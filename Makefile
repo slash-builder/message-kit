@@ -17,6 +17,12 @@ all: proto-check build lint test
 proto-check:
 	sh scripts/check-vendored-proto.sh
 
+# CLUS-163: wire-only (default-features = false) dependency gate + tests.
+.PHONY: wire-only-check
+wire-only-check:
+	sh scripts/check-wire-only.sh
+	cargo test --no-default-features
+
 proto-check-remote:
 	sh scripts/check-vendored-proto.sh --remote
 

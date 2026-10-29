@@ -4,7 +4,7 @@
 // doc — macOS's kernel has no `SOCK_SEQPACKET` support at all). Gated out
 // entirely elsewhere rather than run against a fallback that can only ever
 // return `Unsupported`.
-#![cfg(any(target_os = "linux", target_os = "android"))]
+#![cfg(all(feature = "runtime", any(target_os = "linux", target_os = "android")))]
 
 //! The behavioral proof of the **server-originate-to-peer ruling**
 //! (messaging-architect, 2026-08-26 — `dlockamy/vault:

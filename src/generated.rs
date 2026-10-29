@@ -23,6 +23,16 @@ pub(crate) mod v1 {
     // to canonical, which is the whole property `proto/VENDORED.md` and the
     // sha256 pin exist to guarantee. Silencing the lint is the right trade;
     // diverging from canonical to satisfy it is not.
-    #![allow(clippy::all, clippy::pedantic, missing_docs, dead_code)]
+    //
+    // `rustdoc::invalid_html_tags` too: the schema's comments (e.g.
+    // `"<semver>+<shortsha>"`) are copied into rustdoc by prost and cannot be
+    // edited here, so they would otherwise warn on every `cargo doc`.
+    #![allow(
+        clippy::all,
+        clippy::pedantic,
+        missing_docs,
+        dead_code,
+        rustdoc::invalid_html_tags
+    )]
     include!(concat!(env!("OUT_DIR"), "/quickring.v1.rs"));
 }
