@@ -18,7 +18,9 @@ categories = ["network-programming", "asynchronous"]
 # repo's fix/exclude-cargo-dir-from-package PR for the full incident.
 # .cargo/config.toml itself (the Nexus registry index pointer,
 # intentionally git-tracked, no secret) stays included.
-exclude = [".cargo/credentials.toml", ".cargo/registry/", ".cargo/.package-cache", ".cargo/.package-cache-mutate", ".cargo/.global-cache"]
+# The arm64 cross leg builds into target-aarch64/ in the same workspace the Publish stage packages from;
+# the Jenkinsfile removes it, and this keeps it out of the crate even if it is left behind.
+exclude = [".cargo/credentials.toml", ".cargo/registry/", ".cargo/.package-cache", ".cargo/.package-cache-mutate", ".cargo/.global-cache", "target-aarch64/"]
 
 [lib]
 path = "src/lib.rs"
