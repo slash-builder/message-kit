@@ -3,6 +3,67 @@
 // decoupled from the Jenkins agent host. Pinned to latest stable as of 2026-06.
 def RUST_IMAGE = 'rust:1.94'
 
+// Wall-clock cap, in minutes, for each NON-BLOCKING leg (Windows, macOS). It
+// covers waiting for an agent AND running on it. The number is copied from
+// slash-builder/storage-kit (PR #13), where healthy full builds took 31-38
+// minutes and main #17 sat pending for 5+ hours on an offline win32 agent
+// (2026-10-27). Here it is 30, not 45: that is the cap this repo's macOS leg
+// already had, and both legs fail fast at `cargo build` (known compile errors,
+// see the AF_UNIX note in the Build & Test stage), so the cap is mostly the
+// agent wait. Not measured on a healthy run; if a leg here ever needs longer,
+// the symptom is an UNSTABLE stage (never a failed or blocked build) and the
+// number can simply be raised.
+def NONBLOCKING_LEG_MINUTES = 30
+
+// BEGIN nonBlockingLeg
+// Runs `body` on a node with `label`, and can never block Publish.
+//
+//   * It does not fail the build. Why this is a helper and not catchError or
+//     a stage-level `options { timeout }` (both tried live on a scratch Jenkins
+//     2.580.1 for storage-kit PR #13, 2026-10-27):
+//       - stage `options { timeout }` ends the build ABORTED and SKIPS Publish,
+//         which just turns "wedged" into "aborted";
+//       - `catchError { timeout { node } }` ends the build ABORTED but still
+//         RUNS Publish, the worst combination.
+//     So the timeout sits inside a plain try/catch that is decided by hand.
+//   * Timed out (offline agent, stuck queue, hung run): the stage is marked
+//     UNSTABLE with a message, the build result is left alone (an unavailable
+//     agent is not a verdict on the code), and the pipeline moves on.
+//   * Failed on an agent that did run it (checkout, cargo test, build): the
+//     build is marked UNSTABLE, so a real regression is not hidden.
+//   * A user abort (Abort button) is NOT swallowed: it is rethrown, the build
+//     ends ABORTED and Publish is skipped. A bare catch would swallow it and
+//     Publish would still run. Timeout and abort are told apart by elapsed
+//     time because the sandbox refuses FlowInterruptedException.getCauses.
+//
+// This is a function, not a pipeline-local variable, so everything it needs
+// is passed in (script-level `def` variables are not visible inside it).
+def nonBlockingLeg(String legName, String label, int minutes, Closure body) {
+  def startedMs = System.currentTimeMillis()
+  try {
+    timeout(time: minutes, unit: 'MINUTES') {
+      node(label) {
+        // Scripted `node` does not check out for us (a declarative stage
+        // `agent` would); do it here so a checkout failure is non-blocking too.
+        checkout scm
+        body()
+      }
+    }
+  } catch (err) {
+    def interrupted = (err.getClass().getSimpleName() == 'FlowInterruptedException')
+    def elapsedSec = (System.currentTimeMillis() - startedMs) / 1000
+    if (interrupted && elapsedSec >= (minutes * 60) - 5) {
+      def msg = "${legName}: no result within ${minutes} min on agent label '${label}' (offline, queued or hung). Non-blocking: continuing."
+      catchError(buildResult: 'SUCCESS', stageResult: 'UNSTABLE', message: msg) { error(msg) }
+    } else if (interrupted) {
+      throw err
+    } else {
+      unstable("${legName}: failed on '${label}' (non-blocking): ${err.getMessage()}")
+    }
+  }
+}
+// END nonBlockingLeg
+
 pipeline {
   // Pin to the Docker-capable Linux build host. `agent any` can land on
   // a node with no `docker` CLI at all (confirmed live 2026-08-26 across
@@ -79,9 +140,9 @@ pipeline {
       // design call, not a CI change, so it is deliberately NOT attempted
       // here. The windows/macos-arm64 branches below still run the real
       // `cargo build` + `cargo test` for visibility, wrapped in
-      // catchError(buildResult: 'UNSTABLE') so this known, already-
-      // diagnosed failure shows up UNSTABLE in build history instead of
-      // either blocking Publish or being silently skipped.
+      // nonBlockingLeg (top of file) so this known, already-diagnosed
+      // failure shows up UNSTABLE in build history instead of either
+      // blocking Publish or being silently skipped.
       parallel {
 
         stage('Linux') {
@@ -168,31 +229,31 @@ pipeline {
         stage('windows') {
           // See the AF_UNIX portability note above `parallel`: confirmed
           // compile-time failure (filedesc refuses to build off Unix), not
-          // a flaky or unproven leg. catchError keeps a real, expected,
-          // already-diagnosed failure from blocking Publish while still
-          // surfacing it (UNSTABLE) instead of hiding behind a skip.
+          // a flaky or unproven leg. This failure is expected and already
+          // diagnosed; it must not block Publish, but it must stay visible
+          // (UNSTABLE) instead of hiding behind a skip.
           //
-          // skipDefaultCheckout + an explicit `checkout scm` INSIDE
-          // catchError, not the implicit pre-steps checkout Declarative
-          // Pipeline normally does for a stage-level `agent`: that implicit
-          // checkout runs before `steps` even starts, so it is NOT shielded
-          // by a catchError placed inside `steps`, and its failure would be
-          // an uncaught exception that fails this whole parallel branch
-          // (and could abort the stage / block Publish on main) instead of
-          // landing as an isolated UNSTABLE leg. Confirmed live: PR #11's
-          // build #1 hit exactly this — the win32 agent's checkout failed
-          // on a GitHub PAT rejection ("Password authentication is not
-          // supported"), a credential issue on that agent, unrelated to
-          // this repo's code, and outside this change's scope to fix.
-          agent { label 'win32' }
-          options { skipDefaultCheckout() }
+          // NON-BLOCKING (see nonBlockingLeg above). The previous shape
+          // (`agent { label 'win32' }` + skipDefaultCheckout + catchError
+          // around checkout and build) shielded the checkout and the build,
+          // but not the WAIT for a win32 executor, which had no timeout: an
+          // offline win32 agent hung the build forever. The helper puts the
+          // node wait, the checkout and the run under one wall-clock cap and
+          // keeps the same outcome for the known failure (build UNSTABLE).
+          //
+          // Earlier history this keeps: the checkout is explicit and inside
+          // the protected span because the win32 agent's checkout once
+          // failed on a GitHub PAT rejection ("Password authentication is not
+          // supported", PR #11 build #1), a credential issue on that agent.
+          agent none
           steps {
-            catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE') {
-              checkout scm
-              bat '''
-                cargo build
-                cargo test
-              '''
+            script {
+              nonBlockingLeg('windows', 'win32', NONBLOCKING_LEG_MINUTES) {
+                bat '''
+                  cargo build
+                  cargo test
+                '''
+              }
             }
           }
         }
@@ -200,55 +261,38 @@ pipeline {
         stage('macos-arm64') {
           // See the AF_UNIX portability note above `parallel`: confirmed
           // compile-time failure inside tokio-seqpacket 0.9.1's own macOS
-          // ucred.rs, not a flaky or unproven leg. Same catchError
-          // treatment as windows, for the same reason, including wrapping
-          // the checkout (see the windows branch's comment for why) — also
-          // confirmed live: PR #11's build #1 hit a *different* saturn
-          // issue first, `cargo: command not found` (no Rust toolchain on
-          // that agent's PATH), which is exactly the kind of leg-local
-          // failure this stage is built to surface without blocking
-          // Publish.
+          // ucred.rs, not a flaky or unproven leg. Same treatment as
+          // windows, for the same reason. Also confirmed live: PR #11's
+          // build #1 hit a *different* saturn issue first, `cargo: command
+          // not found` (no Rust toolchain on that agent's PATH), exactly the
+          // kind of leg-local failure this stage is built to surface without
+          // blocking Publish.
           //
-          // `saturn` also has a documented history of going offline
-          // outright (confirmed live again 2026-09-05: PR #12's builds #1
-          // both showed "'saturn' is offline" and this stage never got an
-          // executor at all). Cancelling the stuck queue item is the known
-          // manual unblock, but it isn't a fix — the next push wedges the
-          // same way, and every future build (this repo and others sharing
-          // this pattern) hangs until someone notices and cancels by hand.
+          // `saturn` also has a documented history of going offline outright
+          // (confirmed live 2026-09-05: PR #12's builds #1 both showed
+          // "'saturn' is offline" and this stage never got an executor).
           //
-          // A first attempt at this fix put `timeout` in the stage-level
-          // `options {}` block, matching `slash-builder/spec-kit`'s
-          // Jenkinsfile — that DOES bound the hang (confirmed live: build
-          // #2 sat waiting for `saturn` and was force-cut at exactly the
-          // 30-minute mark), but it does NOT land as UNSTABLE the way
-          // catchError intends. A stage-`options` timeout wraps the node
-          // allocation itself, which happens *before* `steps` (and thus
-          // before catchError, which only wraps `steps`' own content) ever
-          // starts — the exact same "not shielded by a catchError placed
-          // inside steps" gap already documented on the `windows` branch
-          // above for implicit checkout, just tripped here by node
-          // allocation instead. Confirmed live: build #2 still finished
-          // ABORTED, not UNSTABLE, once the timeout fired.
-          //
-          // Real fix: `agent none` here, with `timeout` and the manual
-          // `node('saturn') { ... }` allocation moved *inside* `steps`,
-          // nested inside catchError — so catchError's try/catch genuinely
-          // covers the whole risky span (node allocation included), not
-          // just the shell commands that only run after a node was already
-          // granted. A real macOS failure once `saturn` is healthy again
-          // still surfaces as UNSTABLE via the same catchError, unchanged.
+          // NON-BLOCKING (see nonBlockingLeg above). History of this leg:
+          //   1. stage-level `options { timeout }` (as in spec-kit): bounded
+          //      the hang but ended the build ABORTED (PR #12 build #2).
+          //   2. `agent none` + `catchError { timeout { node('saturn') } }`
+          //      (commit cd95a96): the comment there claimed this lands as
+          //      UNSTABLE. Per the storage-kit PR #13 scratch-Jenkins tests
+          //      (2026-10-27) it does not: a timeout inside catchError ends
+          //      the build ABORTED while Publish still RUNS. This was
+          //      read-verified against those results, not re-run on this repo.
+          //   3. This helper: the timeout is caught by hand, so a timeout is
+          //      SUCCESS-with-UNSTABLE-stage and a user abort still aborts.
+          // The cap (NONBLOCKING_LEG_MINUTES, 30) is the one step 2 already
+          // used, not storage-kit's 45: see the comment on the constant.
           agent none
           steps {
-            catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE') {
-              timeout(time: 30, unit: 'MINUTES') {
-                node('saturn') {
-                  checkout scm
-                  sh '''
-                    cargo build
-                    cargo test
-                  '''
-                }
+            script {
+              nonBlockingLeg('macos-arm64', 'saturn', NONBLOCKING_LEG_MINUTES) {
+                sh '''
+                  cargo build
+                  cargo test
+                '''
               }
             }
           }
