@@ -288,7 +288,7 @@ pipeline {
           agent none
           steps {
             script {
-              nonBlockingLeg('macos-arm64', 'saturn', NONBLOCKING_LEG_MINUTES) {
+              nonBlockingLeg('macos-arm64', 'darwin && arm64', NONBLOCKING_LEG_MINUTES) {
                 sh '''
                   cargo build
                   cargo test
