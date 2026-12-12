@@ -339,6 +339,13 @@ pipeline {
               v=${latest#v}; maj=${v%%.*}; rest=${v#*.}; min=${rest%%.*}; pat=${rest##*.}
               next="${maj}.${min}.$((pat + 1))"
             fi
+            # Honour a deliberate major/minor bump declared in Cargo.toml (strict X.Y.Z only).
+            if [ -f Cargo.toml ]; then
+              manifest_ver=$(awk -F'"' '/^version = "[0-9]+[.][0-9]+[.][0-9]+"$/ {print $2; exit}' Cargo.toml)
+              if [ -n "$manifest_ver" ]; then
+                next=$(printf '%s\\n%s\\n' "$next" "$manifest_ver" | sort -V | tail -1)
+              fi
+            fi
             echo "Publishing ${path} v${next}"
 
             # Set the crate version for this publish (ephemeral; tags stay the source of truth).

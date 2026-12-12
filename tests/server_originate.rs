@@ -1,10 +1,8 @@
-// Local-bus-only suite: every test here exercises a real `AF_UNIX
-// SOCK_SEQPACKET` connection via `Router::register`/`Router::dial_local`,
-// which only exists on Linux/Android (see `message_kit::router`'s module
-// doc — macOS's kernel has no `SOCK_SEQPACKET` support at all). Gated out
-// entirely elsewhere rather than run against a fallback that can only ever
-// return `Unsupported`.
-#![cfg(all(feature = "runtime", any(target_os = "linux", target_os = "android")))]
+// Local-bus-only suite: exercises a real `AF_UNIX` connection via
+// `Router::register`/`Router::dial_local` on Unix (SOCK_SEQPACKET on
+// Linux/Android by default, length-prefixed SOCK_STREAM on other Unixes or
+// under `force-stream`). Gated out on non-Unix platforms.
+#![cfg(all(feature = "runtime", unix))]
 
 //! The behavioral proof of the **server-originate-to-peer ruling**
 //! (messaging-architect, 2026-08-26 — `dlockamy/vault:

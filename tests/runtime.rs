@@ -1,11 +1,9 @@
-// Local-bus-only suite: several tests below exercise a real `AF_UNIX
-// SOCK_SEQPACKET` connection via `Router::register`/`Router::dial_local`,
-// which only exists on Linux/Android (see `message_kit::router`'s module
-// doc — macOS's kernel has no `SOCK_SEQPACKET` support at all). The
-// in-process-only tests here are also gated with the rest for simplicity —
-// `tests/golden_vectors.rs` and `tests/vendored_proto_pin.rs` remain
-// unconditional (they exercise the codec/schema, not the local bus).
-#![cfg(all(feature = "runtime", any(target_os = "linux", target_os = "android")))]
+// Local-bus-only suite: exercises a real `AF_UNIX` connection via
+// `Router::register`/`Router::dial_local` on Unix (SOCK_SEQPACKET on
+// Linux/Android by default, length-prefixed SOCK_STREAM on other Unixes or
+// under `force-stream`). `tests/golden_vectors.rs` and
+// `tests/vendored_proto_pin.rs` remain unconditional.
+#![cfg(all(feature = "runtime", unix))]
 
 //! Runtime-slice behavioral suite: `Router`/`Messenger`/`Handler`/
 //! `Origin`/`RemoteTransport`/`DeathNotification` exercised against a real
@@ -33,11 +31,11 @@ use std::time::Duration;
 use async_trait::async_trait;
 use bytes::Bytes;
 use message_kit::messages::{
-    r_pair, t_pair, DDeliver, DPairResult, PairOutcome, PairStep, RPair, RPairClaimed, RPing,
-    TPair, TPairClaim, TPing,
+    r_pair, t_pair, DDeliver, DPairResult, DSessionRevoked, PairOutcome, PairStep, RPair,
+    RPairClaimed, RPing, SessionRevokeReason, TPair, TPairClaim, TPing,
 };
 use message_kit::{
-    decode, encode, Address, Body, Envelope, ErrorCode, Handler, MessageError, Origin,
+    decode, encode, Address, Body, Envelope, ErrorCode, Handler, MessageError, Origin, RError,
     RemoteTransport, Router, MAX_ENVELOPE_BYTES,
 };
 
@@ -87,7 +85,7 @@ impl RecordingHandler {
         self.seen.lock().unwrap().len()
     }
     fn last_origin(&self) -> Origin {
-        self.seen.lock().unwrap().last().unwrap().1
+        self.seen.lock().unwrap().last().unwrap().1.clone()
     }
     fn last_tag(&self) -> u32 {
         self.seen.lock().unwrap().last().unwrap().0.tag
@@ -426,6 +424,10 @@ fn unique_peer_socket_path() -> std::path::PathBuf {
     ))
 }
 
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    not(feature = "force-stream")
+))]
 #[tokio::test]
 async fn d_after_t_r_round_trips_over_a_dial_local_connection() {
     // Reproduces the protocol's canonical multi-step pattern the
@@ -521,6 +523,163 @@ async fn d_after_t_r_round_trips_over_a_dial_local_connection() {
     wait_until(|| handler.has_seen(|b| matches!(b, Body::DPairResult(_)))).await;
 
     let _ = std::fs::remove_file(&socket_path);
+}
+
+#[cfg(not(all(
+    any(target_os = "linux", target_os = "android"),
+    not(feature = "force-stream")
+)))]
+#[tokio::test]
+async fn d_after_t_r_round_trips_over_a_dial_local_stream_connection() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::UnixListener;
+
+    // Raw 4-byte big-endian length-prefixed `AF_UNIX SOCK_STREAM` peer interop
+    // test: proves the stream local-bus wire framing matches external raw
+    // stream peers without going through a second `Router`.
+    let socket_path = unique_peer_socket_path();
+    let listener = UnixListener::bind(&socket_path).expect("bind raw stream peer");
+
+    let peer_task = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.expect("accept raw stream peer");
+
+        // 1. Read 4-byte BE length + TPairClaim envelope, reply with RPairClaimed.
+        let mut hdr = [0u8; 4];
+        stream.read_exact(&mut hdr).await.expect("read T* len");
+        let len = u32::from_be_bytes(hdr) as usize;
+        assert!(len > 0 && len <= MAX_ENVELOPE_BYTES);
+        let mut payload = vec![0u8; len];
+        stream.read_exact(&mut payload).await.expect("read T* body");
+
+        let envelope = decode(&payload, MAX_ENVELOPE_BYTES).expect("decode T*");
+        let tag = envelope.tag;
+        assert_ne!(tag, 0, "a T* must carry a non-zero tag");
+        assert!(matches!(envelope.body, Some(Body::TPair(_))));
+
+        let reply = Envelope {
+            tag,
+            body: Some(Body::RPair(RPair {
+                step: PairStep::Claim as i32,
+                step_body: Some(r_pair::StepBody::Claimed(RPairClaimed {
+                    pair_session_id: "sess-stream-1".into(),
+                    expires_at_ms: 60_000,
+                })),
+            })),
+        };
+        let reply_bytes = encode(&reply).unwrap();
+        stream
+            .write_all(&(reply_bytes.len() as u32).to_be_bytes())
+            .await
+            .expect("write R* len");
+        stream.write_all(&reply_bytes).await.expect("write R* body");
+
+        // 2. Push unsolicited DPairResult on tag 0 over the same stream.
+        let push = Envelope {
+            tag: 0,
+            body: Some(Body::DPairResult(DPairResult {
+                pair_session_id: "sess-stream-1".into(),
+                outcome: PairOutcome::OutcomeApproved as i32,
+                credentials: None,
+            })),
+        };
+        let push_bytes = encode(&push).unwrap();
+        stream
+            .write_all(&(push_bytes.len() as u32).to_be_bytes())
+            .await
+            .expect("write D* len");
+        stream.write_all(&push_bytes).await.expect("write D* body");
+    });
+
+    let router = Router::new();
+    let handler = RecordingHandler::new();
+    let id = router
+        .dial_local(&socket_path, handler.clone())
+        .await
+        .expect("dial_local failed");
+
+    let messenger = router.messenger(Address::Endpoint(id));
+    let claim = Body::TPair(TPair {
+        step: PairStep::Claim as i32,
+        step_body: Some(t_pair::StepBody::Claim(TPairClaim {
+            pair_session_id: "sess-stream-1".into(),
+            new_device_pubkey: Vec::new(),
+            client_info: None,
+            proposed_device_name: "test-device".into(),
+            new_device_sealing_pubkey: Vec::new(),
+            new_device_sealing_binding_sig: Vec::new(),
+            sealing_created_at_ms: 0,
+        })),
+    });
+    let reply = tokio::time::timeout(TEST_TIMEOUT, messenger.request(claim))
+        .await
+        .expect("request timed out")
+        .expect("request failed");
+    assert!(
+        matches!(reply, Body::RPair(_)),
+        "expected the terminal RPairClaimed, got {reply:?}"
+    );
+
+    tokio::time::timeout(TEST_TIMEOUT, peer_task)
+        .await
+        .expect("peer task timed out")
+        .expect("peer task panicked");
+
+    wait_until(|| handler.has_seen(|b| matches!(b, Body::DPairResult(_)))).await;
+
+    let _ = std::fs::remove_file(&socket_path);
+}
+
+#[cfg(not(all(
+    any(target_os = "linux", target_os = "android"),
+    not(feature = "force-stream")
+)))]
+#[tokio::test]
+async fn stream_framing_violation_closes_server_connection() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::UnixStream;
+
+    let router = Router::new();
+    let handler = RecordingHandler::new();
+    let endpoint = router.register(handler.clone()).expect("register failed");
+
+    // 1. Zero-length frame must close the connection without touching handler.
+    {
+        let mut raw = UnixStream::connect(endpoint.socket_path())
+            .await
+            .expect("connect raw");
+        raw.write_all(&0u32.to_be_bytes())
+            .await
+            .expect("write zero len");
+        let mut byte = [0u8; 1];
+        let n = tokio::time::timeout(TEST_TIMEOUT, raw.read(&mut byte))
+            .await
+            .expect("server must close connection on zero-length frame")
+            .expect("read eof");
+        assert_eq!(n, 0, "expected EOF after zero-length frame violation");
+    }
+
+    // 2. Oversize frame length must close immediately before reading body.
+    {
+        let mut raw = UnixStream::connect(endpoint.socket_path())
+            .await
+            .expect("connect raw");
+        raw.write_all(&((MAX_ENVELOPE_BYTES + 1) as u32).to_be_bytes())
+            .await
+            .expect("write oversize len");
+        let mut byte = [0u8; 1];
+        let n = tokio::time::timeout(TEST_TIMEOUT, raw.read(&mut byte))
+            .await
+            .expect("server must close connection on oversize length header")
+            .expect("read eof");
+        assert_eq!(n, 0, "expected EOF after oversize frame violation");
+    }
+
+    assert_eq!(
+        handler.call_count(),
+        0,
+        "framing violations must never reach the handler"
+    );
+    drop(endpoint);
 }
 
 /// A mock `RemoteTransport` whose readiness the test controls, and which
@@ -794,4 +953,272 @@ async fn remote_request_round_trips_through_the_inbound_sink() {
         .expect("request timed out")
         .expect("request failed");
     assert!(matches!(reply, Body::RPing(_)));
+}
+
+#[tokio::test]
+async fn push_from_attaches_remote_peer_and_push_stays_anonymous() {
+    let router = Router::new();
+    let handler = RecordingHandler::new();
+    let endpoint = router.register(handler.clone()).expect("register failed");
+    router.expose_to_remote(endpoint.id());
+
+    let sink = router.remote_inbound();
+
+    // `push` delivers `Origin::Remote { peer: None, .. }`.
+    let frame_anon = encode(&Envelope {
+        tag: 10,
+        body: Some(t_ping(10)),
+    })
+    .unwrap();
+    let reply_anon = sink
+        .push(endpoint.id(), frame_anon)
+        .await
+        .expect("push failed")
+        .expect("expected reply");
+    assert!(matches!(
+        decode(&reply_anon, MAX_ENVELOPE_BYTES).unwrap().body,
+        Some(Body::RPing(_))
+    ));
+    let origin_anon = handler.last_origin();
+    assert_eq!(origin_anon, Origin::remote_anonymous());
+    assert_eq!(origin_anon.remote_peer(), None);
+    assert_eq!(origin_anon.peer(), None);
+
+    // `push_from` delivers `Origin::Remote { peer: Some("dev-42"), .. }`.
+    let frame_named = encode(&Envelope {
+        tag: 11,
+        body: Some(t_ping(11)),
+    })
+    .unwrap();
+    let reply_named = sink
+        .push_from("dev-42", endpoint.id(), frame_named)
+        .await
+        .expect("push_from failed")
+        .expect("expected reply");
+    assert!(matches!(
+        decode(&reply_named, MAX_ENVELOPE_BYTES).unwrap().body,
+        Some(Body::RPing(_))
+    ));
+    let origin_named = handler.last_origin();
+    assert_eq!(origin_named, Origin::remote("dev-42"));
+    assert_eq!(origin_named.remote_peer(), Some("dev-42"));
+    assert_eq!(origin_named.peer(), None);
+}
+
+#[tokio::test]
+async fn push_reply_resolves_pending_handles_orphans_and_rejects_non_terminal() {
+    struct ReplyLoopbackRemote {
+        router: Mutex<Option<Router>>,
+        send_error: AtomicBool,
+    }
+    #[async_trait]
+    impl RemoteTransport for ReplyLoopbackRemote {
+        async fn send(&self, _addr: &Address, frame: Bytes) -> Result<(), MessageError> {
+            let envelope = decode(&frame, MAX_ENVELOPE_BYTES)?;
+            let router = self.router.lock().unwrap().clone().unwrap();
+            let body = if self.send_error.load(Ordering::SeqCst) {
+                Body::RError(RError {
+                    code: ErrorCode::AuthInvalid as i32,
+                    message: "denied".into(),
+                    details: Vec::new(),
+                })
+            } else {
+                r_ping(99, 77)
+            };
+            let reply_bytes = encode(&Envelope {
+                tag: envelope.tag,
+                body: Some(body),
+            })?;
+            tokio::spawn(async move {
+                // Uses `push_reply` directly — no EndpointId required.
+                router
+                    .remote_inbound()
+                    .push_reply(reply_bytes)
+                    .expect("push_reply must accept terminal reply");
+            });
+            Ok(())
+        }
+
+        fn is_ready(&self) -> bool {
+            true
+        }
+    }
+
+    let router = Router::new();
+    let remote = Arc::new(ReplyLoopbackRemote {
+        router: Mutex::new(None),
+        send_error: AtomicBool::new(false),
+    });
+    *remote.router.lock().unwrap() = Some(router.clone());
+    router.set_remote_transport(remote.clone());
+
+    let messenger = router.messenger(Address::Topic("account/1/rpc".into()));
+
+    // 1. Terminal R* resolves pending request.
+    let reply = tokio::time::timeout(TEST_TIMEOUT, messenger.request(t_ping(77)))
+        .await
+        .expect("request timed out")
+        .expect("request failed");
+    assert!(matches!(reply, Body::RPing(r) if r.server_time_ms == 99));
+
+    // 2. Terminal RError also resolves pending request.
+    remote.send_error.store(true, Ordering::SeqCst);
+    let err_reply = tokio::time::timeout(TEST_TIMEOUT, messenger.request(t_ping(78)))
+        .await
+        .expect("request timed out")
+        .expect("request failed");
+    assert!(matches!(err_reply, Body::RError(e) if e.code == ErrorCode::AuthInvalid as i32));
+
+    let sink = router.remote_inbound();
+
+    // 3. Orphaned terminal reply logs & drops, returning Ok(()).
+    let orphan = encode(&Envelope {
+        tag: 9999,
+        body: Some(r_ping(1, 1)),
+    })
+    .unwrap();
+    sink.push_reply(orphan)
+        .expect("orphaned terminal reply must return Ok(())");
+
+    // 4. Non-terminal T* is rejected (never dispatched).
+    let req_frame = encode(&Envelope {
+        tag: 5,
+        body: Some(t_ping(5)),
+    })
+    .unwrap();
+    let err = sink
+        .push_reply(req_frame)
+        .expect_err("T* must be rejected by push_reply");
+    assert!(matches!(err, MessageError::GrammarViolation(_)));
+
+    // 5. Non-terminal D* (including DSessionRevoked) is rejected and does not
+    //    fire remote death.
+    let death = messenger.watch();
+    assert!(!death.is_dead());
+    let d_frame = encode(&Envelope {
+        tag: 0,
+        body: Some(d_deliver("d-1")),
+    })
+    .unwrap();
+    assert!(matches!(
+        sink.push_reply(d_frame),
+        Err(MessageError::GrammarViolation(_))
+    ));
+    let revoke_frame = encode(&Envelope {
+        tag: 0,
+        body: Some(Body::DSessionRevoked(DSessionRevoked {
+            device_id: "dev-1".into(),
+            account_id: "acct-1".into(),
+            reason: SessionRevokeReason::RevokedByOwner as i32,
+            revoked_at_ms: 1_700_000_000_000,
+        })),
+    })
+    .unwrap();
+    assert!(matches!(
+        sink.push_reply(revoke_frame),
+        Err(MessageError::GrammarViolation(_))
+    ));
+    assert!(
+        !death.is_dead(),
+        "rejected DSessionRevoked in push_reply must not kill remote liveness"
+    );
+
+    // 6. Terminal body with illegal tag == 0 is rejected by tag_is_valid.
+    let bad_tag_reply = encode(&Envelope {
+        tag: 0,
+        body: Some(r_ping(1, 1)),
+    })
+    .unwrap();
+    assert!(matches!(
+        sink.push_reply(bad_tag_reply),
+        Err(MessageError::GrammarViolation(_))
+    ));
+
+    // 7. Oversize frame rejected with EnvelopeTooLarge.
+    let huge = Bytes::from(vec![0u8; MAX_ENVELOPE_BYTES + 1]);
+    assert!(matches!(
+        sink.push_reply(huge),
+        Err(MessageError::EnvelopeTooLarge { .. })
+    ));
+}
+
+#[tokio::test]
+async fn mark_remote_dead_and_mark_remote_alive_isolate_generations() {
+    let router = Router::new();
+    let remote = MockRemote::new();
+    router.set_remote_transport(remote.clone());
+
+    let sink = router.remote_inbound();
+    let messenger = router.messenger(Address::Topic("account/1/broadcast".into()));
+
+    // Generation 1: live.
+    let mut gen1_watch = messenger.watch();
+    assert!(!gen1_watch.is_dead());
+
+    // Kill generation 1 via DSessionRevoked.
+    let bogus_target = router.register(NoopHandler).expect("register").id();
+    let revoke = encode(&Envelope {
+        tag: 0,
+        body: Some(Body::DSessionRevoked(DSessionRevoked {
+            device_id: "dev-1".into(),
+            account_id: "acct-1".into(),
+            reason: SessionRevokeReason::SessionExpired as i32,
+            revoked_at_ms: 1_700_000_000_000,
+        })),
+    })
+    .unwrap();
+    sink.push(bogus_target, revoke.clone())
+        .await
+        .expect("DSessionRevoked push");
+
+    tokio::time::timeout(TEST_TIMEOUT, gen1_watch.wait())
+        .await
+        .expect("gen1 watcher must fire on death");
+    assert!(gen1_watch.is_dead());
+
+    // Revive into generation 2 via `mark_remote_alive`.
+    sink.mark_remote_alive();
+
+    // Generation 1 watcher MUST stay permanently dead.
+    assert!(
+        gen1_watch.is_dead(),
+        "prior DeathNotification must stay dead forever after mark_remote_alive"
+    );
+    tokio::time::timeout(TEST_TIMEOUT, gen1_watch.wait())
+        .await
+        .expect("dead gen1 watcher must still resolve immediately");
+
+    // New watcher observes generation 2 as live.
+    let mut gen2_watch = messenger.watch();
+    assert!(!gen2_watch.is_dead());
+
+    // Calling `mark_remote_alive` again while already live is idempotent and
+    // must NOT spuriously wake `gen2_watch`.
+    sink.mark_remote_alive();
+    assert!(!gen2_watch.is_dead());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(30), gen2_watch.wait())
+            .await
+            .is_err(),
+        "idempotent mark_remote_alive must not fire an already-live watcher"
+    );
+
+    // Kill generation 2 via !is_ready().
+    remote.ready.store(false, Ordering::SeqCst);
+    let _ = messenger.deliver(d_deliver("probe")).await;
+    tokio::time::timeout(TEST_TIMEOUT, gen2_watch.wait())
+        .await
+        .expect("gen2 watcher must fire on !is_ready()");
+    assert!(gen2_watch.is_dead());
+    assert!(gen1_watch.is_dead());
+
+    // Swapping in a new transport via `set_remote_transport` starts generation 3
+    // while keeping gen1 and gen2 watchers permanently dead.
+    let fresh_remote = MockRemote::new();
+    router.set_remote_transport(fresh_remote);
+    assert!(gen1_watch.is_dead());
+    assert!(gen2_watch.is_dead());
+
+    let gen3_watch = messenger.watch();
+    assert!(!gen3_watch.is_dead());
 }

@@ -167,23 +167,12 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(unix)]
 use std::sync::Weak;
 use std::sync::{Arc, Mutex, RwLock};
 
 use bytes::Bytes;
 use tokio::sync::{mpsc, oneshot, watch};
-// The local `AF_UNIX SOCK_SEQPACKET` bus is a Linux/Android-only OS
-// facility (macOS's own kernel has no `SOCK_SEQPACKET` support at all —
-// `socket(AF_UNIX, SOCK_SEQPACKET, 0)` returns `EPROTONOSUPPORT` there,
-// confirmed directly; no crate version can change that). `tokio-seqpacket`
-// is therefore a target-conditional dependency (see `Cargo.toml`), and
-// everything below that touches `UnixSeqpacket`/`UnixSeqpacketListener` is
-// gated the same way. `Router::register`/`Router::dial_local` keep their
-// frozen public signatures on every platform; see each fn's
-// `cfg(not(...))` fallback for the honest "unsupported here" behavior.
-#[cfg(any(target_os = "linux", target_os = "android"))]
-use tokio_seqpacket::{UnixSeqpacket, UnixSeqpacketListener};
 
 use crate::address::{Address, EndpointId};
 use crate::codec::{decode, encode, MAX_ENVELOPE_BYTES};
@@ -191,6 +180,8 @@ use crate::envelope::{Body, Envelope, ErrorCode, Kind, RError};
 use crate::error::MessageError;
 use crate::handler::Handler;
 use crate::lifecycle::Liveness;
+#[cfg(unix)]
+use crate::local_bus::{Listener, Socket};
 use crate::messenger::Messenger;
 use crate::origin::Origin;
 use crate::transport::RemoteTransport;
@@ -222,16 +213,20 @@ type HandlerEntry = (LocalConn, Arc<dyn Handler>);
 pub(crate) struct RouterInner {
     // Read only by `next_endpoint_id`, which is itself only called from
     // `Router::register`'s and `RouterInner::adopt_connection`'s real
-    // (Linux/Android) bodies outside of `#[cfg(test)]` — see this module's
-    // doc for why the local bus doesn't exist elsewhere.
-    #[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
+    // (`cfg(unix)`) bodies outside of `#[cfg(test)]`.
+    #[cfg_attr(not(unix), allow(dead_code))]
     next_id: AtomicU64,
     handlers: Mutex<HashMap<EndpointId, HandlerEntry>>,
     exposed: Mutex<HashSet<EndpointId>>,
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(unix)]
     bus_conns: Mutex<HashMap<EndpointId, BusConn>>,
     remote: RwLock<Option<Arc<dyn RemoteTransport>>>,
-    remote_alive: watch::Sender<bool>,
+    /// Generation-isolated remote liveness source: `mark_remote_dead` sends
+    /// `false` on the current sender (permanently firing every
+    /// `DeathNotification` issued in that generation); `mark_remote_alive` /
+    /// `set_remote_transport` replaces a dead sender with a fresh
+    /// `watch::channel(true)` rather than flipping `false -> true` in place.
+    remote_alive: Mutex<watch::Sender<bool>>,
     /// Pending `Messenger::request` calls routed through `RemoteTransport`,
     /// keyed by tag, resolved by `InboundSink::push` when the correlated
     /// reply arrives. Deliberately **not** shared with any local-dispatch
@@ -257,16 +252,16 @@ pub(crate) struct RouterInner {
 /// `Handler` for requests/deliveries the *peer* originates. Cloneable
 /// handle to shared state; the actual socket is owned by one
 /// [`run_bus_connection`] task.
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(unix)]
 #[derive(Clone)]
 pub(crate) struct BusConn {
-    pub(crate) conn: Arc<UnixSeqpacket>,
+    pub(crate) conn: Arc<Socket>,
     pub(crate) pending: Arc<Mutex<HashMap<u32, oneshot::Sender<Body>>>>,
     tag_ctr: Arc<AtomicU32>,
     pub(crate) alive: watch::Receiver<bool>,
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(unix)]
 impl BusConn {
     pub(crate) fn alloc_tag(&self) -> u32 {
         alloc_tag(&self.tag_ctr)
@@ -398,10 +393,10 @@ impl Router {
                 next_id: AtomicU64::new(0),
                 handlers: Mutex::new(HashMap::new()),
                 exposed: Mutex::new(HashSet::new()),
-                #[cfg(any(target_os = "linux", target_os = "android"))]
+                #[cfg(unix)]
                 bus_conns: Mutex::new(HashMap::new()),
                 remote: RwLock::new(None),
-                remote_alive: remote_alive_tx,
+                remote_alive: Mutex::new(remote_alive_tx),
                 pending: Mutex::new(HashMap::new()),
                 remote_tag_ctr: AtomicU32::new(1),
                 bus_dir,
@@ -424,10 +419,9 @@ impl Router {
     /// base OS component cannot panic because a directory wasn't writable
     /// (messaging-architect review, "no panics on ordinary I/O",
     /// deliberately amending the interface spec's §3 at review time).
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(unix)]
     pub fn register<H: Handler + 'static>(&self, handler: H) -> Result<Endpoint, MessageError> {
         std::fs::create_dir_all(&self.inner.bus_dir).map_err(MessageError::Io)?;
-        #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&self.inner.bus_dir, std::fs::Permissions::from_mode(0o700))
@@ -436,7 +430,7 @@ impl Router {
 
         let id = self.inner.next_endpoint_id();
         let socket_path = self.inner.bus_dir.join(format!("{}.sock", id.0));
-        let listener = UnixSeqpacketListener::bind(&socket_path).map_err(MessageError::Io)?;
+        let listener = Listener::bind(&socket_path).map_err(MessageError::Io)?;
 
         let handler: Arc<dyn Handler> = Arc::new(handler);
         let (liveness, alive_rx) = Liveness::new();
@@ -480,20 +474,15 @@ impl Router {
         })
     }
 
-    /// **This platform cannot run a local `AF_UNIX SOCK_SEQPACKET` bus at
-    /// all** — the underlying syscall does not exist here (only Linux and
-    /// Android implement `SOCK_SEQPACKET`; see `Cargo.toml`'s and this
-    /// module's doc for the confirmed, kernel-level reason). Same
-    /// signature as the real implementation (the v0.1 frozen surface does
-    /// not change shape across platforms) but fails immediately and
-    /// honestly rather than attempting a syscall that cannot succeed.
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    /// **This platform cannot run a local `AF_UNIX` bus** (requires Unix).
+    /// Same signature as the real implementation, failing immediately and
+    /// honestly rather than attempting an unsupported syscall.
+    #[cfg(not(unix))]
     pub fn register<H: Handler + 'static>(&self, _handler: H) -> Result<Endpoint, MessageError> {
         Err(MessageError::Io(std::io::Error::new(
             std::io::ErrorKind::Unsupported,
-            "local AF_UNIX SOCK_SEQPACKET bus is not available on this platform (this OS's \
-             kernel does not implement SOCK_SEQPACKET); only in-process Messenger dispatch and \
-             RemoteTransport are usable here",
+            "local AF_UNIX bus is not available on this platform (requires Unix); \
+             only in-process Messenger dispatch and RemoteTransport are usable here",
         )))
     }
 
@@ -520,13 +509,13 @@ impl Router {
     /// — see the module doc's "Connection lifetime (F8)". The entry is
     /// evicted from the route table when the connection dies; close one
     /// early with [`Router::disconnect`].
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(unix)]
     pub async fn dial_local<H: Handler + 'static>(
         &self,
         path: impl AsRef<Path>,
         handler: H,
     ) -> Result<EndpointId, MessageError> {
-        let conn = UnixSeqpacket::connect(path.as_ref())
+        let conn = Socket::connect(path.as_ref())
             .await
             .map_err(MessageError::Io)?;
         Ok(self
@@ -534,10 +523,10 @@ impl Router {
             .adopt_connection(Arc::new(conn), Arc::new(handler)))
     }
 
-    /// **This platform cannot run a local `AF_UNIX SOCK_SEQPACKET` bus at
-    /// all** — see [`Router::register`]'s `cfg(not(...))` fallback for the
-    /// full explanation. Same signature as the real implementation.
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    /// **This platform cannot run a local `AF_UNIX` bus** — see
+    /// [`Router::register`]'s `cfg(not(unix))` fallback. Same signature as the
+    /// real implementation.
+    #[cfg(not(unix))]
     pub async fn dial_local<H: Handler + 'static>(
         &self,
         _path: impl AsRef<Path>,
@@ -545,9 +534,8 @@ impl Router {
     ) -> Result<EndpointId, MessageError> {
         Err(MessageError::Io(std::io::Error::new(
             std::io::ErrorKind::Unsupported,
-            "local AF_UNIX SOCK_SEQPACKET bus is not available on this platform (this OS's \
-             kernel does not implement SOCK_SEQPACKET); only in-process Messenger dispatch and \
-             RemoteTransport are usable here",
+            "local AF_UNIX bus is not available on this platform (requires Unix); \
+             only in-process Messenger dispatch and RemoteTransport are usable here",
         )))
     }
 
@@ -566,7 +554,7 @@ impl Router {
     /// `dial_local` does not need to return a droppable handle: it works
     /// identically on both ends of a connection, which an RAII handle
     /// could not (an accepted connection has no caller to hold one).
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(unix)]
     pub fn disconnect(&self, id: EndpointId) -> bool {
         let removed = self
             .inner
@@ -584,17 +572,23 @@ impl Router {
     }
 
     /// No local-bus connection can exist on this platform (see
-    /// [`Router::register`]'s `cfg(not(...))` fallback), so `id` never
+    /// [`Router::register`]'s `cfg(not(unix))` fallback), so `id` never
     /// names one — always `false`, never a panic.
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    #[cfg(not(unix))]
     pub fn disconnect(&self, _id: EndpointId) -> bool {
         false
     }
 
     /// Set the single off-box transport provider. A second call replaces
     /// the previous provider (there is exactly one slot).
+    ///
+    /// If the previous remote generation had died (`DSessionRevoked` or
+    /// `!is_ready()`), this starts a fresh live remote generation so new
+    /// [`Messenger::watch`] calls observe a live transport while any prior
+    /// [`crate::lifecycle::DeathNotification`] stays permanently dead.
     pub fn set_remote_transport(&self, transport: Arc<dyn RemoteTransport>) {
         *self.inner.remote.write().expect("remote lock") = Some(transport);
+        self.inner.mark_remote_alive();
     }
 
     /// Make `id` reachable from off-box via [`InboundSink::push`]'s
@@ -632,12 +626,7 @@ impl Router {
                 {
                     return Messenger::local(local);
                 }
-                // No `bus_conns` map exists on a platform with no local-bus
-                // support at all (see `Router::register`'s `cfg(not(...))`
-                // fallback) — there is never a dialed/accepted connection to
-                // find, so this arm is skipped there rather than compiled
-                // against a nonexistent field.
-                #[cfg(any(target_os = "linux", target_os = "android"))]
+                #[cfg(unix)]
                 if let Some(bus) = self
                     .inner
                     .bus_conns
@@ -689,8 +678,8 @@ impl RouterInner {
     /// (messaging-architect review §1b(i)).
     ///
     /// Outside `#[cfg(test)]`, only called from `Router::register`'s and
-    /// `RouterInner::adopt_connection`'s real (Linux/Android) bodies.
-    #[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
+    /// `RouterInner::adopt_connection`'s real (`cfg(unix)`) bodies.
+    #[cfg_attr(not(unix), allow(dead_code))]
     fn next_endpoint_id(&self) -> EndpointId {
         EndpointId(self.next_id.fetch_add(1, Ordering::Relaxed) + 1)
     }
@@ -710,10 +699,10 @@ impl RouterInner {
     /// The spawned loop holds only a [`Weak`] back-reference, so a live
     /// connection never keeps a `RouterInner` (and therefore the bus
     /// directory) alive past the last user-held `Router`/`Endpoint` handle.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(unix)]
     fn adopt_connection(
         self: &Arc<Self>,
-        conn: Arc<UnixSeqpacket>,
+        conn: Arc<Socket>,
         handler: Arc<dyn Handler>,
     ) -> EndpointId {
         let id = self.next_endpoint_id();
@@ -745,7 +734,7 @@ impl RouterInner {
     /// idempotent: called by [`run_bus_connection`] when the connection
     /// ends, by [`Endpoint::drop`] for the connections it accepted, and by
     /// [`Router::disconnect`].
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(unix)]
     fn evict_connection(&self, id: EndpointId) {
         self.bus_conns.lock().expect("bus_conns lock").remove(&id);
     }
@@ -755,11 +744,29 @@ impl RouterInner {
     }
 
     pub(crate) fn mark_remote_dead(&self) {
-        let _ = self.remote_alive.send(false);
+        let _ = self
+            .remote_alive
+            .lock()
+            .expect("remote_alive lock")
+            .send(false);
+    }
+
+    /// Start a fresh live remote generation if the current generation is dead.
+    /// Never flips `false -> true` on an existing `watch::Sender`, so every
+    /// `DeathNotification` issued in a prior generation stays dead forever.
+    pub(crate) fn mark_remote_alive(&self) {
+        let mut guard = self.remote_alive.lock().expect("remote_alive lock");
+        if !*guard.borrow() {
+            let (fresh_tx, _) = watch::channel(true);
+            *guard = fresh_tx;
+        }
     }
 
     pub(crate) fn remote_alive_rx(&self) -> watch::Receiver<bool> {
-        self.remote_alive.subscribe()
+        self.remote_alive
+            .lock()
+            .expect("remote_alive lock")
+            .subscribe()
     }
 
     pub(crate) fn alloc_remote_tag(&self) -> u32 {
@@ -796,8 +803,8 @@ impl RouterInner {
 /// itself, and carrying the [`EndpointId`] so that same drop can evict each
 /// from `bus_conns` synchronously (F8) instead of waiting for the
 /// connection loop to notice the shutdown.
-#[cfg(any(target_os = "linux", target_os = "android"))]
-type ConnList = Arc<Mutex<Vec<(EndpointId, Weak<UnixSeqpacket>)>>>;
+#[cfg(unix)]
+type ConnList = Arc<Mutex<Vec<(EndpointId, Weak<Socket>)>>>;
 
 /// An RAII handle to one registered [`Handler`]. Dropping it unregisters
 /// the handler, aborts its dispatch task and accept loop, stops accepting
@@ -805,10 +812,9 @@ type ConnList = Arc<Mutex<Vec<(EndpointId, Weak<UnixSeqpacket>)>>>;
 /// accepted on its socket, and removes the socket file.
 ///
 /// Only ever actually constructed by [`Router::register`]'s real
-/// implementation (Linux/Android) — the `cfg(not(...))` fallback on every
-/// other platform returns `Err` before one ever exists — but the type
-/// itself, and its public `id()`/`socket_path()` methods, are part of the
-/// v0.1 frozen surface and so stay nameable on every platform.
+/// implementation (`cfg(unix)`) — the `cfg(not(unix))` fallback on non-Unix
+/// platforms returns `Err` before one ever exists — but the type itself, and
+/// its public `id()`/`socket_path()` methods, stay nameable on every platform.
 pub struct Endpoint {
     id: EndpointId,
     socket_path: PathBuf,
@@ -816,7 +822,7 @@ pub struct Endpoint {
     liveness: Liveness,
     accept_task: tokio::task::AbortHandle,
     dispatch_task: tokio::task::AbortHandle,
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(unix)]
     connections: ConnList,
 }
 
@@ -848,7 +854,7 @@ impl std::ops::Drop for Endpoint {
             .lock()
             .expect("exposed lock")
             .remove(&self.id);
-        #[cfg(any(target_os = "linux", target_os = "android"))]
+        #[cfg(unix)]
         for (conn_id, weak) in self.connections.lock().expect("connections lock").drain(..) {
             // Evict first, then shut down: the route table must not hand
             // out a `Messenger` for a connection this drop has already
@@ -944,6 +950,99 @@ impl InboundSink {
         &self,
         target: EndpointId,
         frame: Bytes,
+    ) -> Result<Option<Bytes>, MessageError> {
+        self.push_inner(target, frame, Origin::remote_anonymous())
+            .await
+    }
+
+    /// Feed one off-box-received, fully-framed `Envelope` into the router,
+    /// addressed at `target` and attributed to the provider-supplied `peer`.
+    ///
+    /// Identical to [`InboundSink::push`] in every respect (grammar
+    /// enforcement, terminal reply correlation, `DSessionRevoked`, capability
+    /// gate) except that when dispatched to `target`'s [`Handler`], the
+    /// [`Origin`] carries `Origin::Remote { peer: Some(peer.into()) }`.
+    ///
+    /// **Provider-supplied, not kernel-vouched:** `message-kit` passes `peer`
+    /// opaquely; authenticity is bounded by the configured
+    /// [`crate::transport::RemoteTransport`].
+    pub async fn push_from(
+        &self,
+        peer: impl Into<String>,
+        target: EndpointId,
+        frame: Bytes,
+    ) -> Result<Option<Bytes>, MessageError> {
+        self.push_inner(target, frame, Origin::remote(peer)).await
+    }
+
+    /// Feed a terminal reply (`R*` or [`RError`]) to an outbound remote
+    /// request without needing a target [`EndpointId`].
+    ///
+    /// Enforces [`MAX_ENVELOPE_BYTES`], valid protobuf decode, and
+    /// `body.kind().tag_is_valid(tag)`. Any non-terminal body (`T*` or `D*`,
+    /// including `DSessionRevoked`) is rejected with
+    /// [`MessageError::GrammarViolation`] without dispatching to any handler
+    /// or consulting the capability gate. Orphaned terminal replies (tags with
+    /// no matching pending request) are logged and dropped, returning `Ok(())`.
+    pub fn push_reply(&self, frame: Bytes) -> Result<(), MessageError> {
+        let envelope = decode(&frame, MAX_ENVELOPE_BYTES)?;
+        let Some(body) = envelope.body else {
+            return Err(MessageError::Decode("empty envelope body".into()));
+        };
+        let tag = envelope.tag;
+
+        if !body.kind().tag_is_valid(tag) {
+            tracing::warn!(
+                tag,
+                kind = ?body.kind(),
+                "message-kit: tag/kind grammar violation on remote inbound reply"
+            );
+            return Err(MessageError::GrammarViolation(
+                "push_reply() requires valid tag/kind grammar",
+            ));
+        }
+
+        if !body.is_terminal_reply() {
+            tracing::warn!(
+                tag,
+                kind = ?body.kind(),
+                "message-kit: non-terminal body passed to push_reply()"
+            );
+            return Err(MessageError::GrammarViolation(
+                "push_reply() accepts only terminal replies (R* or RError)",
+            ));
+        }
+
+        match self.inner.take_pending(tag) {
+            Some(tx) => {
+                let _ = tx.send(body);
+            }
+            None => {
+                tracing::debug!(
+                    tag,
+                    "message-kit: terminal reply with no matching pending request; dropped"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Start a fresh alive remote-liveness generation after a previous
+    /// disconnect or `DSessionRevoked`.
+    ///
+    /// Every [`crate::lifecycle::DeathNotification`] issued before this call
+    /// stays permanently dead; subsequent [`Messenger::watch`] calls observe
+    /// the new live generation. Idempotent when remote liveness is already in
+    /// a live generation.
+    pub fn mark_remote_alive(&self) {
+        self.inner.mark_remote_alive();
+    }
+
+    async fn push_inner(
+        &self,
+        target: EndpointId,
+        frame: Bytes,
+        origin: Origin,
     ) -> Result<Option<Bytes>, MessageError> {
         let envelope = decode(&frame, MAX_ENVELOPE_BYTES)?;
         let Some(body) = envelope.body else {
@@ -1048,7 +1147,7 @@ impl InboundSink {
                     tag,
                     body: Some(body),
                 },
-                Origin::Remote,
+                origin,
             )
             .await;
 
@@ -1072,9 +1171,8 @@ impl InboundSink {
 /// `handlers` entry, plus any `Messenger` cloned from it, all gone) or the
 /// endpoint's [`Endpoint::drop`] aborts this task directly.
 ///
-/// Only ever spawned from [`Router::register`]'s real (Linux/Android) body
-/// — see this module's doc for why the local bus doesn't exist elsewhere.
-#[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
+/// Only ever spawned from [`Router::register`]'s real (`cfg(unix)`) body.
+#[cfg_attr(not(unix), allow(dead_code))]
 async fn local_dispatch_loop(
     handler: Arc<dyn Handler>,
     mut mailbox: mpsc::UnboundedReceiver<Envelope>,
@@ -1113,9 +1211,9 @@ async fn local_dispatch_loop(
 /// Holds only a [`Weak`] router reference: if every user-held
 /// `Router`/`Endpoint` handle is gone the loop stops adopting rather than
 /// keeping the router alive.
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(unix)]
 async fn accept_loop(
-    mut listener: UnixSeqpacketListener,
+    mut listener: Listener,
     handler: Arc<dyn Handler>,
     connections: ConnList,
     router: Weak<RouterInner>,
@@ -1150,10 +1248,10 @@ async fn accept_loop(
 
 /// Everything one [`run_bus_connection`] task owns. A struct rather than
 /// six positional arguments purely for readability at the two call sites.
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(unix)]
 struct ConnTask {
     id: EndpointId,
-    conn: Arc<UnixSeqpacket>,
+    conn: Arc<Socket>,
     handler: Arc<dyn Handler>,
     pending: Arc<Mutex<HashMap<u32, oneshot::Sender<Body>>>>,
     liveness: Liveness,
@@ -1199,7 +1297,7 @@ struct ConnTask {
 /// both ends of the bus reclaim through this one path. The dispatch task
 /// is left to drain what it already received rather than aborted: those
 /// frames genuinely arrived before the connection died.
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(unix)]
 async fn run_bus_connection(task: ConnTask) {
     let ConnTask {
         id,
@@ -1247,6 +1345,13 @@ async fn run_bus_connection(task: ConnTask) {
                 break;
             }
         };
+        if info.truncated() {
+            tracing::warn!(
+                bytes_read = info.bytes_read(),
+                "message-kit: truncated frame on local bus; closing connection"
+            );
+            break;
+        }
         let n = info.bytes_read();
         if n == 0 {
             break; // orderly peer shutdown — EOF.
@@ -1334,9 +1439,9 @@ async fn run_bus_connection(task: ConnTask) {
 /// silently offer something stronger-looking and weaker in practice.
 /// Ends when the read loop drops its sender, or when a reply cannot be
 /// written.
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(unix)]
 async fn bus_dispatch_loop(
-    conn: Arc<UnixSeqpacket>,
+    conn: Arc<Socket>,
     handler: Arc<dyn Handler>,
     origin: Origin,
     mut mailbox: mpsc::UnboundedReceiver<Envelope>,
@@ -1349,7 +1454,7 @@ async fn bus_dispatch_loop(
             .map(|b| b.kind() == Kind::Request)
             .unwrap_or(false);
 
-        let reply = handler.handle(envelope, origin).await;
+        let reply = handler.handle(envelope, origin.clone()).await;
 
         if is_request {
             let out = Envelope {
