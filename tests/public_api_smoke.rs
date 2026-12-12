@@ -1,8 +1,7 @@
-// Local-bus-only suite: both tests below exercise a real `AF_UNIX
-// SOCK_SEQPACKET` connection via `Router::register`/`Router::dial_local`,
-// which only exists on Linux/Android (see `message_kit::router`'s module
-// doc — macOS's kernel has no `SOCK_SEQPACKET` support at all).
-#![cfg(all(feature = "runtime", any(target_os = "linux", target_os = "android")))]
+// Local-bus-only suite: exercises a real `AF_UNIX` connection via
+// `Router::register`/`Router::dial_local` (SOCK_SEQPACKET on Linux/Android by
+// default, length-prefixed SOCK_STREAM on other Unixes or under `force-stream`).
+#![cfg(all(feature = "runtime", unix))]
 
 //! A narrower companion to `tests/runtime.rs`, run as a genuinely external
 //! crate (this file, like `tests/runtime.rs`, cannot see

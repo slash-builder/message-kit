@@ -10,28 +10,26 @@ use crate::address::EndpointId;
 /// Where an inbound message came from, from the receiving
 /// [`crate::handler::Handler`]'s point of view.
 ///
-/// `Origin` stays a plain `Copy` value type. It describes *who sent this*;
-/// it is never a live resource. That is why the back-channel it carries is
-/// an [`EndpointId`] — an **address**, which is part of describing a
+/// `Origin` is a plain `Clone` value type. It describes *who sent this*;
+/// it is never a live resource. That is why the local back-channel it carries
+/// is an [`EndpointId`] — a `Copy` **address**, which is part of describing a
 /// sender — and not a `Messenger`, a socket, or any other handle whose
 /// lifetime would be pinned to one `handle()` call. A handler may freely
 /// copy `peer` into its own state and use it minutes later; the pairing
 /// flow (`RPairClaimed` now, `DPairResult` when the approving device acts)
 /// requires exactly that.
 ///
-/// Both the enum *and* its `Local` variant are `#[non_exhaustive]`: enum-level
-/// keeps a future variant additive, variant-level keeps a future *field*
-/// additive. Marking only the enum (as this type was before the
-/// server-originate-to-peer ruling) does not protect the variant's fields —
-/// adding `peer` was source-breaking for downstream `match`es precisely
-/// because of that gap, and it is closed here so it is the last time.
-/// Construct with [`Origin::local`] / [`Origin::local_peer`]; match with
-/// `Origin::Local { uid, .. }`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The enum *and* both of its variants (`Local` and `Remote`) are
+/// `#[non_exhaustive]`: enum-level keeps a future variant additive,
+/// variant-level keeps a future *field* additive. Construct with
+/// [`Origin::local`] / [`Origin::local_peer`] / [`Origin::remote`] /
+/// [`Origin::remote_anonymous`]; match with `Origin::Local { uid, .. }` or
+/// `Origin::Remote { peer, .. }`.
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Origin {
-    /// A peer on this box: either a real `AF_UNIX SOCK_SEQPACKET` local-bus
-    /// connection (`uid`/`pid` read from `SO_PEERCRED`, on either the
+    /// A peer on this box: either a real `AF_UNIX` local-bus connection
+    /// (`uid`/`pid` read from kernel peer credentials, on either the
     /// accepted or the dialed side) or a direct in-process
     /// [`crate::messenger::Messenger`] call (`uid`/`pid` of this same
     /// process). Either way the kernel — or the plain fact that it's
@@ -57,19 +55,30 @@ pub enum Origin {
         peer: Option<EndpointId>,
     },
     /// A peer reached through the configured
-    /// [`crate::transport::RemoteTransport`]: off-box, and not otherwise
-    /// authenticated by message-kit. Only ever delivered to an endpoint
-    /// that has been `expose_to_remote`'d — but still untrusted-origin
-    /// once past that gate.
+    /// [`crate::transport::RemoteTransport`]: off-box, and not kernel-vouched
+    /// by `message-kit`. Only ever delivered to an endpoint that has been
+    /// `expose_to_remote`'d — but still untrusted-origin once past that gate.
     ///
-    /// Deliberately carries **no** peer address. [`EndpointId`] is a
-    /// strictly process-local namespace (review §1d), so it cannot name an
-    /// off-box object; the reply to a remote-originated `T*` travels back
-    /// as [`crate::router::InboundSink::push`]'s return value, down the
-    /// session the provider already owns. Directed off-box addressing
-    /// arrives later as a **new** `Address` variant carrying a
-    /// fabric-scoped name — not as a field here.
-    Remote,
+    /// Deliberately carries **no** local [`EndpointId`] back-channel.
+    /// [`EndpointId`] is a strictly process-local namespace (review §1d), so it
+    /// cannot name an off-box object; the reply to a remote-originated `T*`
+    /// travels back as [`crate::router::InboundSink::push`]'s (or
+    /// [`crate::router::InboundSink::push_from`]'s) return value, down the
+    /// session the provider already owns.
+    #[non_exhaustive]
+    Remote {
+        /// Optional off-box peer identifier supplied by the configured
+        /// [`crate::transport::RemoteTransport`] provider (via
+        /// [`crate::router::InboundSink::push_from`]), or `None` when the
+        /// provider did not attach one (via
+        /// [`crate::router::InboundSink::push`]).
+        ///
+        /// **Provider-supplied, not kernel-vouched:** `message-kit` passes
+        /// this string through opaquely without parsing, verifying, or
+        /// authenticating it. Its authenticity is bounded strictly by the
+        /// configured [`crate::transport::RemoteTransport`].
+        peer: Option<String>,
+    },
 }
 
 impl Origin {
@@ -86,7 +95,7 @@ impl Origin {
 
     /// An `Origin::Local` that arrived over the local-bus connection named
     /// by `peer` — the shape a handler receives for anything that crossed a
-    /// real `SOCK_SEQPACKET`, on either side of it.
+    /// real local-bus socket, on either side of it.
     pub fn local_peer(uid: u32, pid: Option<i32>, peer: EndpointId) -> Self {
         Origin::Local {
             uid,
@@ -95,12 +104,43 @@ impl Origin {
         }
     }
 
-    /// The addressable back-channel to this sender, if it has one.
+    /// An `Origin::Remote` carrying a provider-supplied peer identifier.
+    ///
+    /// **Provider-supplied, not kernel-vouched:** `message-kit` passes `peer`
+    /// opaquely and does not authenticate it; authenticity is bounded by the
+    /// configured [`crate::transport::RemoteTransport`].
+    pub fn remote(peer: impl Into<String>) -> Self {
+        Origin::Remote {
+            peer: Some(peer.into()),
+        }
+    }
+
+    /// An `Origin::Remote` with no peer identifier (`peer: None`), matching
+    /// [`crate::router::InboundSink::push`].
+    pub fn remote_anonymous() -> Self {
+        Origin::Remote { peer: None }
+    }
+
+    /// The addressable local-bus back-channel to this sender, if it has one.
     /// `None` for [`Origin::Remote`] and for in-process dispatch.
     pub fn peer(&self) -> Option<EndpointId> {
         match self {
             Origin::Local { peer, .. } => *peer,
-            Origin::Remote => None,
+            Origin::Remote { .. } => None,
+        }
+    }
+
+    /// The provider-supplied remote peer identifier, if this message arrived
+    /// from [`Origin::Remote`] with one attached; `None` for anonymous remote
+    /// deliveries and for [`Origin::Local`].
+    ///
+    /// **Provider-supplied, not kernel-vouched:** `message-kit` passes this
+    /// value opaquely; its authenticity is bounded by the configured
+    /// [`crate::transport::RemoteTransport`].
+    pub fn remote_peer(&self) -> Option<&str> {
+        match self {
+            Origin::Remote { peer, .. } => peer.as_deref(),
+            Origin::Local { .. } => None,
         }
     }
 
@@ -113,28 +153,20 @@ impl Origin {
     /// `tokio_seqpacket::UCred::from_current_process()` — that helper does
     /// exactly this and nothing else (no socket syscall at all; see its own
     /// source), so inlining it here means this file needs no dependency on
-    /// the local-bus transport crate, on any platform (`tokio-seqpacket`
-    /// itself is Linux/Android-only — see `Cargo.toml` and `router.rs`'s
-    /// module doc for why).
+    /// `tokio-seqpacket` on any platform.
     ///
     /// Only ever called from `router::local_dispatch_loop`, which is itself
-    /// only reachable from `Router::register`'s real (Linux/Android) body —
-    /// on every other platform there is genuinely nothing left to call
-    /// this, not an oversight.
+    /// only reachable from `Router::register`'s real (`cfg(unix)`) body —
+    /// on non-Unix platforms there is genuinely nothing left to call this,
+    /// not an oversight.
     ///
     /// The `#[cfg(unix)]`/`#[cfg(not(unix))]` split below is about
-    /// **compiling**, not about the Linux/Android-only reachability above:
-    /// `libc::getuid()` exists on every real POSIX target (so it is fine to
-    /// leave it compiled-but-dead on, say, macOS, which also never reaches
-    /// this fn), but Windows has no UID concept at all and `libc`'s own
-    /// Windows module does not define `getuid()` — confirmed live,
-    /// `error[E0425]: cannot find function 'getuid' in crate 'libc'`
-    /// against `libc` 0.2.189's `src/windows/mod.rs`. Fabricating a
-    /// placeholder UID there would silently lie about identity (the exact
-    /// thing this module's own `peer: None` doc above argues against), so
-    /// the non-unix arm panics instead of pretending — it is provably
-    /// unreachable given the call chain above, not a guess.
-    #[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
+    /// **compiling**: `libc::getuid()` exists on every real POSIX target,
+    /// whereas Windows has no UID concept and `libc`'s Windows module does
+    /// not define `getuid()`. Fabricating a placeholder UID there would
+    /// silently lie about identity, so the non-unix arm panics instead of
+    /// pretending — it is provably unreachable given the call chain above.
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn current_process() -> Self {
         // SAFETY: `getuid()`/`getpid()` are purely informational syscalls
         // with no side effects, identical to what
@@ -151,9 +183,37 @@ impl Origin {
         {
             unreachable!(
                 "Origin::current_process() has no POSIX uid on this platform; \
-                 only reachable from the Linux/Android-only local-bus dispatch \
-                 path (router::local_dispatch_loop, via Router::register)"
+                 only reachable from the Unix local-bus dispatch path \
+                 (router::local_dispatch_loop, via Router::register)"
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_and_remote_anonymous_accessors() {
+        let named = Origin::remote("device-42");
+        assert_eq!(named.remote_peer(), Some("device-42"));
+        assert_eq!(named.peer(), None);
+        assert!(matches!(
+            named,
+            Origin::Remote {
+                peer: Some(ref p),
+                ..
+            } if p == "device-42"
+        ));
+
+        let anon = Origin::remote_anonymous();
+        assert_eq!(anon.remote_peer(), None);
+        assert_eq!(anon.peer(), None);
+        assert!(matches!(anon, Origin::Remote { peer: None, .. }));
+
+        let local = Origin::local_peer(1000, Some(1234), EndpointId(7));
+        assert_eq!(local.peer(), Some(EndpointId(7)));
+        assert_eq!(local.remote_peer(), None);
     }
 }

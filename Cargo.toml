@@ -1,6 +1,6 @@
 [package]
 name = "message-kit"
-version = "0.1.0"
+version = "0.2.0"
 authors = ["Douglas Lockamy <dlockamy@lockamystudios.com>"]
 edition = "2021"
 description = "messagekit: local IPC base, AF_UNIX SOCK_SEQPACKET router, T/R/D + RError grammar, and the canonical Lockamy Studios message envelope"
@@ -42,6 +42,10 @@ path = "src/lib.rs"
 # own. `scripts/check-wire-only.sh` enforces the dependency claim.
 default = ["runtime"]
 runtime = ["dep:tokio", "dep:async-trait", "dep:libc", "dep:tokio-seqpacket", "dep:tracing"]
+# Force the 4-byte BE length-prefixed AF_UNIX SOCK_STREAM local-bus backend
+# even on Linux/Android (where AF_UNIX SOCK_SEQPACKET is otherwise selected by
+# default). Purely selects the local-bus framing backend; adds no dependencies.
+force-stream = []
 
 [build-dependencies]
 # Pure-Rust protobuf toolchain — no system `protoc` needed (see build.rs).

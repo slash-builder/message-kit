@@ -12,7 +12,7 @@ use crate::codec::encode;
 use crate::envelope::{Body, Envelope, Kind};
 use crate::error::MessageError;
 use crate::lifecycle::DeathNotification;
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(unix)]
 use crate::router::BusConn;
 use crate::router::{LocalConn, RouterInner};
 
@@ -34,11 +34,11 @@ enum Target {
     /// #pullrequestreview-5030586439 §1f).
     Local(LocalConn),
     /// The addressed endpoint was reached via
-    /// [`crate::router::Router::dial_local`] — a real local-bus
-    /// `SOCK_SEQPACKET` connection to another process. Only ever
-    /// constructed on Linux/Android — see `crate::router`'s module doc for
-    /// why the local bus doesn't exist elsewhere.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    /// [`crate::router::Router::dial_local`] — a real local-bus `AF_UNIX`
+    /// connection to another process (`SOCK_SEQPACKET` on Linux/Android by
+    /// default; length-prefixed `SOCK_STREAM` on other Unixes or under
+    /// `force-stream`). Only ever constructed on Unix.
+    #[cfg(unix)]
     Bus(BusConn),
     /// Not known locally (or a `Topic`) — routed through the configured
     /// [`crate::transport::RemoteTransport`].
@@ -61,7 +61,7 @@ impl Messenger {
         }
     }
 
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(unix)]
     pub(crate) fn bus(bus: BusConn) -> Self {
         Self {
             target: Target::Bus(bus),
@@ -106,7 +106,7 @@ impl Messenger {
                     .send(envelope)
                     .map_err(|_| MessageError::Transport("local endpoint mailbox closed".into()))
             }
-            #[cfg(any(target_os = "linux", target_os = "android"))]
+            #[cfg(unix)]
             Target::Bus(bus) => {
                 let envelope = Envelope {
                     tag: 0,
@@ -181,7 +181,7 @@ impl Messenger {
                     }
                 }
             }
-            #[cfg(any(target_os = "linux", target_os = "android"))]
+            #[cfg(unix)]
             Target::Bus(bus) => {
                 let tag = bus.alloc_tag();
                 let (tx, rx) = oneshot::channel();
@@ -255,7 +255,7 @@ impl Messenger {
     pub fn watch(&self) -> DeathNotification {
         match &self.target {
             Target::Local(local) => DeathNotification::new(local.alive.clone()),
-            #[cfg(any(target_os = "linux", target_os = "android"))]
+            #[cfg(unix)]
             Target::Bus(bus) => DeathNotification::new(bus.alive.clone()),
             Target::Remote { router, .. } => DeathNotification::new(router.remote_alive_rx()),
             Target::NoRoute(_) => {

@@ -42,6 +42,7 @@
 //! | feature | default | what it adds |
 //! |---|---|---|
 //! | `runtime` | **on** | the local-bus runtime: `Router`, `Endpoint`, `Messenger`, `Handler`, `Origin`, `Address`, `EndpointId`, `DeathNotification`, `RemoteTransport`, `InboundSink`, and their `tokio`/`tokio-seqpacket` dependencies |
+//! | `force-stream` | off | forces the 4-byte BE length-prefixed `AF_UNIX SOCK_STREAM` local-bus backend even on Linux/Android (where `SOCK_SEQPACKET` is otherwise chosen by default); adds no dependencies |
 //!
 //! The wire layer (envelope types, codec, `messages`, `MessageError`,
 //! `WIRE_PROTOCOL`) is always available. A client that only needs the wire
@@ -109,6 +110,8 @@
 //! around there. `tests/vendored_proto_pin.rs` guards the schema itself.
 
 mod generated;
+#[cfg(all(feature = "runtime", unix))]
+mod local_bus;
 
 // ---------------------------------------------------------------------------
 // 🔒 FROZEN PUBLIC SURFACE (v0.1) — see the module doc above.
