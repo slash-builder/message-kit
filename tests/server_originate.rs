@@ -5,8 +5,7 @@
 #![cfg(all(feature = "runtime", unix))]
 
 //! The behavioral proof of the **server-originate-to-peer ruling**
-//! (messaging-architect, 2026-08-26 — `dlockamy/vault:
-//! wiki/questions/message-kit-server-originate-to-peer.md`, Option B) and
+//! (the maintainer, 2026-08-26, Option B) and
 //! of the **F8 connection-eviction** decision settled with it.
 //!
 //! Runs as a genuinely external consumer: this file can see only what

@@ -8,8 +8,7 @@
 //! `messenger`, `remote_inbound`) but — deliberately, per the handoff —
 //! leaves the local bus's connection-establishment mechanics to this
 //! build. The model chosen here, so a reviewer doesn't have to reverse
-//! it out of the code (revised per the messaging-architect's review
-//! #pullrequestreview-5030586439, §1a/§1b/§1d):
+//! it out of the code (revised per the design review §1a/§1b/§1d):
 //!
 //! - [`Router::register`] gives a [`Handler`] its own dedicated
 //!   `SOCK_SEQPACKET` listening socket (path exposed via
@@ -39,7 +38,7 @@
 //!   `SOCK_SEQPACKET` fd both carries our outbound requests/deliveries and
 //!   the peer's inbound requests/deliveries to the handler we supplied.
 //!   The accept side's and the dial side's connection handling are one
-//!   shared loop ([`run_bus_connection`], replacing the old
+//!   shared loop (`run_bus_connection`, replacing the old
 //!   `serve_accepted`/`bus_read_loop` split), used by both directions of
 //!   both sides. **§1b — the two changes the review required:**
 //!   - *(i)* The old signature, `dial_local(id: EndpointId, path)`, let
@@ -76,10 +75,9 @@
 //!
 //! ## A connection is addressable from both ends
 //!
-//! Ruled by the messaging-architect, 2026-08-26
-//! (`dlockamy/vault: wiki/questions/message-kit-server-originate-to-peer.md`,
-//! Option B). Before that ruling, [`accept_loop`] minted a `pending` map
-//! and handed it to [`run_bus_connection`] but **never registered the
+//! Ruled by the maintainer, 2026-08-26
+//! (Option B). Before that ruling, `accept_loop` minted a `pending` map
+//! and handed it to `run_bus_connection` but **never registered the
 //! accepted connection in `bus_conns`** — so no [`EndpointId`] named it,
 //! [`Router::messenger`] could never address it, and a registered
 //! [`Handler`] could do exactly one thing: return one terminal reply,
@@ -87,12 +85,12 @@
 //! later-`D*` (`DPairResult` on tag 0), nor originate a `T*` of its own.
 //! The accept side's `pending` map was, by construction, dead code.
 //!
-//! Now: **[`RouterInner::adopt_connection`] is the one function both sides
+//! Now: **`RouterInner::adopt_connection` is the one function both sides
 //! call.** [`Router::dial_local`] calls it with the socket it connected
-//! out on; [`accept_loop`] calls it with the socket it accepted. It mints
+//! out on; `accept_loop` calls it with the socket it accepted. It mints
 //! an [`EndpointId`] from the same counter [`Router::register`] uses,
-//! builds one [`BusConn`], inserts it into the one `bus_conns` map, and
-//! spawns the one [`run_bus_connection`] loop. There is no accept-side
+//! builds one `BusConn`, inserts it into the one `bus_conns` map, and
+//! spawns the one `run_bus_connection` loop. There is no accept-side
 //! shape and no dial-side shape; there is a connection.
 //!
 //! A handler learns its peer's id from
@@ -134,7 +132,7 @@
 //! ### Connection lifetime (F8)
 //!
 //! `bus_conns` used to be insert-only. Now the single
-//! [`run_bus_connection`] loop evicts its own entry when it ends — EOF,
+//! `run_bus_connection` loop evicts its own entry when it ends — EOF,
 //! transport error, or a deliberate [`Router::disconnect`] — so both sides
 //! reclaim through one code path, and an address to a dead connection
 //! becomes [`MessageError::NoRoute`] rather than a live-looking handle
@@ -153,10 +151,10 @@
 //!
 //! ## The T/R/D grammar is enforced here, not just documented
 //!
-//! Per the messaging-architect's review (§1e), the router enforces the
+//! Per the design review (§1e), the router enforces the
 //! interface spec's §1 biconditional — `tag == 0 ⟺ Kind::Delivery` — on
 //! every path that crosses a trust boundary: the local mailbox dispatch,
-//! [`run_bus_connection`] (both directions of both accepted and dialed
+//! `run_bus_connection` (both directions of both accepted and dialed
 //! local-bus connections), and [`InboundSink::push`]. A grammar violation
 //! on a `tag != 0` frame gets exactly one `RError(MALFORMED_ENVELOPE)`
 //! back on the offending tag; on `tag == 0` it is logged and dropped —
@@ -245,13 +243,13 @@ pub(crate) struct RouterInner {
 /// listener or dialed via [`Router::dial_local`]. The two are symmetric,
 /// and since the server-originate-to-peer ruling that symmetry is
 /// structural rather than merely described: both are created by the one
-/// [`RouterInner::adopt_connection`], both live in the one `bus_conns`
+/// `RouterInner::adopt_connection`, both live in the one `bus_conns`
 /// map under an id from the one counter, both are read and served by the
-/// one [`run_bus_connection`] loop, both carry a `pending` map for
+/// one `run_bus_connection` loop, both carry a `pending` map for
 /// requests *this* side originated over the connection, and both carry a
 /// `Handler` for requests/deliveries the *peer* originates. Cloneable
 /// handle to shared state; the actual socket is owned by one
-/// [`run_bus_connection`] task.
+/// `run_bus_connection` task.
 #[cfg(unix)]
 #[derive(Clone)]
 pub(crate) struct BusConn {
@@ -269,7 +267,7 @@ impl BusConn {
 }
 
 /// A registered handler's local-dispatch mailbox — the in-process
-/// equivalent of a [`BusConn`], per the messaging-architect's review
+/// equivalent of a `BusConn`, per the design review
 /// (§1f). `Messenger::deliver`/`request` enqueue onto `mailbox` rather
 /// than calling the handler inline on the caller's task; a dedicated
 /// dispatch task ([`local_dispatch_loop`]) drains it and runs the
@@ -313,7 +311,7 @@ pub(crate) fn missing_reply_error() -> Body {
 }
 
 /// The terminal `RError` the router synthesizes for a tag/kind grammar
-/// violation on a `tag != 0` frame it received (messaging-architect
+/// violation on a `tag != 0` frame it received (the maintainer
 /// review §1e). `RError` classifies as `Kind::Error`, which is itself
 /// only legal at `tag != 0` — never fabricated as a reply to a `tag == 0`
 /// frame, which is logged and dropped instead.
@@ -331,12 +329,8 @@ pub(crate) fn malformed_envelope_error() -> Body {
 /// paths in [`endpoint_unreachable_error`], so the two paths cannot drift
 /// apart and the swap below is a one-line change.
 ///
-/// Stopgap per the data-architect's ruling
-/// (dlockamy/vault:
-/// wiki/decisions/errorcode-endpoint-unreachable-ruling-2026-08-26.md;
-/// also posted at
-/// https://github.com/slash-builder/message-kit/pull/2#issuecomment-5425727470):
-/// `ErrorCode::Internal` (the messaging-architect review's original
+/// Stopgap per the maintainer's ruling:
+/// `ErrorCode::Internal` (the design review's original
 /// stopgap suggestion) is overruled — `Internal` means "hub-side bug;
 /// report to ops," and this path is a routine, expected event any
 /// unauthenticated remote peer can trigger, so routing it there corrupts
@@ -364,8 +358,8 @@ const UNROUTABLE_TARGET_CODE: ErrorCode = ErrorCode::TemporarilyUnavailable;
 
 /// The terminal `RError` the router synthesizes for a `T*` aimed at an
 /// endpoint id that is either not exposed to remote or not registered at
-/// all — deliberately **one** code for both cases (messaging-architect
-/// review §1c(iii); vocabulary ratified by data-architect, see
+/// all — deliberately **one** code for both cases (the maintainer
+/// review §1c(iii); vocabulary ratified by the maintainer, see
 /// [`UNROUTABLE_TARGET_CODE`]), so an off-box peer can never use the
 /// specific code returned to enumerate which local endpoints exist
 /// versus which are merely hidden.
@@ -380,7 +374,7 @@ pub(crate) fn endpoint_unreachable_error() -> Body {
 impl Router {
     /// Infallible and does no I/O: the local-bus runtime directory's path
     /// is computed here but not created until the first
-    /// [`Router::register`] call (messaging-architect review §1.9 / "no
+    /// [`Router::register`] call (design review §1.9 / "no
     /// panics on ordinary I/O"). `Default` is therefore always valid.
     pub fn new() -> Self {
         let n = NEXT_ROUTER_DIR.fetch_add(1, Ordering::Relaxed);
@@ -405,7 +399,7 @@ impl Router {
     }
 
     /// Register a [`Handler`], giving it its own local-bus socket and a
-    /// dedicated dispatch mailbox (messaging-architect review §1f).
+    /// dedicated dispatch mailbox (design review §1f).
     /// Returns an [`Endpoint`] handle — dropping it unregisters the
     /// handler, stops accepting new connections, shuts down every
     /// connection currently accepted on its socket (so a live peer
@@ -417,7 +411,7 @@ impl Router {
     /// listening socket can fail (e.g. an `AF_UNIX` path over ~108 bytes,
     /// or a directory that isn't writable). Neither failure panics — a
     /// base OS component cannot panic because a directory wasn't writable
-    /// (messaging-architect review, "no panics on ordinary I/O",
+    /// (design review, "no panics on ordinary I/O",
     /// deliberately amending the interface spec's §3 at review time).
     #[cfg(unix)]
     pub fn register<H: Handler + 'static>(&self, handler: H) -> Result<Endpoint, MessageError> {
@@ -609,8 +603,7 @@ impl Router {
     /// For `Address::Endpoint(id)`: this router's own registered handler
     /// if `id` names one, else a dialed local-bus connection if one was
     /// established for it, else [`MessageError::NoRoute`] — **never** a
-    /// fall-through to [`RemoteTransport`] (messaging-architect review
-    /// §1d; see the module doc). For `Address::Topic(_)`: always the
+    /// fall-through to [`RemoteTransport`] (design review §1d; see the module doc). For `Address::Topic(_)`: always the
     /// configured [`RemoteTransport`], since message-kit keeps no local
     /// topic registry.
     pub fn messenger(&self, addr: Address) -> Messenger {
@@ -675,7 +668,7 @@ impl RouterInner {
     /// process-local counter — the *only* place an `EndpointId` is
     /// minted, shared by [`Router::register`] and [`Router::dial_local`]
     /// so the namespace has no collisions by construction
-    /// (messaging-architect review §1b(i)).
+    /// (design review §1b(i)).
     ///
     /// Outside `#[cfg(test)]`, only called from `Router::register`'s and
     /// `RouterInner::adopt_connection`'s real (`cfg(unix)`) bodies.
@@ -687,10 +680,10 @@ impl RouterInner {
     /// Take ownership of one established local-bus socket — **the single
     /// place a `BusConn` is ever created**, called identically by
     /// [`Router::dial_local`] (a socket we connected out on) and by
-    /// [`accept_loop`] (a socket we accepted). Mints an [`EndpointId`] from
+    /// `accept_loop` (a socket we accepted). Mints an [`EndpointId`] from
     /// the same counter [`Router::register`] uses, registers the connection
     /// so [`Router::messenger`] can address it, and spawns the one
-    /// [`run_bus_connection`] loop that serves it in both directions.
+    /// `run_bus_connection` loop that serves it in both directions.
     ///
     /// This function *is* the answer to "accept-side and dial-side stay one
     /// shape with one loop": there is no second construction path to drift
@@ -731,7 +724,7 @@ impl RouterInner {
     }
 
     /// Remove a connection from the route table (F8). Best-effort and
-    /// idempotent: called by [`run_bus_connection`] when the connection
+    /// idempotent: called by `run_bus_connection` when the connection
     /// ends, by [`Endpoint::drop`] for the connections it accepted, and by
     /// [`Router::disconnect`].
     #[cfg(unix)]
@@ -776,7 +769,7 @@ impl RouterInner {
     /// Register a pending `Messenger::request` awaiting a reply from
     /// `RemoteTransport`, atomically checking for a tag collision first.
     /// Returns [`MessageError::TagInUse`] rather than silently evicting an
-    /// existing pending entry (messaging-architect review §1g) — the
+    /// existing pending entry (design review §1g) — the
     /// counter wraps at `u32::MAX`, so with long-lived pending entries
     /// this is reachable, not theoretical.
     pub(crate) fn try_register_pending(
@@ -889,7 +882,7 @@ impl InboundSink {
     /// reframes the same bytes; never re-encodes" implies for the
     /// envelope itself) — so it passes `target` alongside the frame here.
     ///
-    /// **Revised per messaging-architect review §1c.** `push` returns the
+    /// **Revised per design review §1c.** `push` returns the
     /// reply frame rather than sending it — the router is never allowed
     /// to originate an off-box send for traffic it did not itself
     /// request, and the provider already knows which session it received
@@ -927,7 +920,7 @@ impl InboundSink {
     ///    is dispatched normally.
     /// 3. A `DSessionRevoked` push (arm 105) is intercepted rather than
     ///    forwarded: marks the remote transport dead and fires every
-    ///    remote-target `Messenger`'s [`DeathNotification`].
+    ///    remote-target `Messenger`'s [`crate::DeathNotification`].
     /// 4. Otherwise this is a fresh, remote-originated `T*`/`D*` aimed at
     ///    `target`. **The capability gate**: if `target` hasn't been
     ///    `expose_to_remote`'d, or isn't a registered endpoint at all,
@@ -943,8 +936,8 @@ impl InboundSink {
     /// originate — including a remote `T*` whose `R*` can only arrive
     /// through a *different* `push` call. A provider that serialized every
     /// inbound frame onto one task would deadlock exactly as
-    /// [`run_bus_connection`]'s read loop used to. The local-bus side is
-    /// structurally protected by [`bus_dispatch_loop`]; off-box, this is
+    /// `run_bus_connection`'s read loop used to. The local-bus side is
+    /// structurally protected by `bus_dispatch_loop`; off-box, this is
     /// the provider's half of the seam contract.
     pub async fn push(
         &self,
@@ -1166,7 +1159,7 @@ impl InboundSink {
 
 /// Drain a registered endpoint's local-dispatch mailbox and run its
 /// handler for each envelope, resolving `pending` for a `T*` exactly as a
-/// real connection would (messaging-architect review §1f). Ends when
+/// real connection would (design review §1f). Ends when
 /// every [`LocalConn::mailbox`] sender is dropped (the endpoint's own
 /// `handlers` entry, plus any `Messenger` cloned from it, all gone) or the
 /// endpoint's [`Endpoint::drop`] aborts this task directly.
@@ -1199,7 +1192,7 @@ async fn local_dispatch_loop(
 /// once by [`Router::register`], aborted when its [`Endpoint`] drops (which
 /// also evicts and shuts down every connection recorded in `connections`).
 ///
-/// Each accepted connection goes through [`RouterInner::adopt_connection`],
+/// Each accepted connection goes through `RouterInner::adopt_connection`,
 /// the same function [`Router::dial_local`] uses — so it is allocated an
 /// [`EndpointId`], registered in `bus_conns`, and reachable via
 /// `Router::messenger(Address::Endpoint(id))`. That is what lets a
@@ -1246,7 +1239,7 @@ async fn accept_loop(
     }
 }
 
-/// Everything one [`run_bus_connection`] task owns. A struct rather than
+/// Everything one `run_bus_connection` task owns. A struct rather than
 /// six positional arguments purely for readability at the two call sites.
 #[cfg(unix)]
 struct ConnTask {
@@ -1259,10 +1252,10 @@ struct ConnTask {
 }
 
 /// The one connection loop shared by both sides of the local bus
-/// (messaging-architect review §1b(ii)): an accepted connection
-/// ([`accept_loop`]) and a dialed connection ([`Router::dial_local`]) are
+/// (design review §1b(ii)): an accepted connection
+/// (`accept_loop`) and a dialed connection ([`Router::dial_local`]) are
 /// served identically, both having been created by the one
-/// [`RouterInner::adopt_connection`]. Resolves `Origin::Local` from
+/// `RouterInner::adopt_connection`. Resolves `Origin::Local` from
 /// `SO_PEERCRED` — carrying this connection's own [`EndpointId`] as the
 /// handler's back-channel `peer` — then for every inbound `Envelope`:
 ///
@@ -1277,7 +1270,7 @@ struct ConnTask {
 /// 3. a `T*`/`D*` was originated by the peer, in the peer's own tag
 ///    namespace, so it is **enqueued** onto this connection's dispatch
 ///    mailbox regardless of what we happen to have outstanding on that
-///    same integer. [`bus_dispatch_loop`] drains that mailbox, runs the
+///    same integer. `bus_dispatch_loop` drains that mailbox, runs the
 ///    handler, and writes the `T*`'s one terminal reply back on the same
 ///    tag.
 ///
@@ -1431,7 +1424,7 @@ async fn run_bus_connection(task: ConnTask) {
 /// Drain one local-bus connection's peer-originated dispatch mailbox,
 /// running its [`Handler`] sequentially and writing each `T*`'s one
 /// terminal reply back on the same tag. The bus counterpart to
-/// [`local_dispatch_loop`], and the reason [`run_bus_connection`]'s read
+/// [`local_dispatch_loop`], and the reason `run_bus_connection`'s read
 /// loop never awaits a handler (see that function's doc).
 ///
 /// Sequential by construction: per-sender FIFO is the ordering guarantee
@@ -1482,7 +1475,7 @@ async fn bus_dispatch_loop(
 mod tests {
     use super::*;
 
-    /// Messaging-architect review §1g: a pending-tag collision must
+    /// Design review §1g: a pending-tag collision must
     /// return `MessageError::TagInUse` for the *new* registration rather
     /// than silently evicting the original — the evicted `oneshot::Sender`
     /// dropping would otherwise fail the original caller, who did nothing

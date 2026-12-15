@@ -14,8 +14,7 @@
 //! is usable from outside the crate, over a real local-bus
 //! `SOCK_SEQPACKET` connection.
 //!
-//! Before the `messages` façade (messaging-architect review
-//! #pullrequestreview-5030586439 §2), an external crate could construct
+//! Before the `messages` façade (design review §2), an external crate could construct
 //! exactly one concrete `Body` variant — `Body::RError`, which classifies
 //! as `Kind::Error` — so this file used to send it through
 //! `Messenger::deliver` as its one available `D*`-shaped value. That is
@@ -51,7 +50,7 @@ impl Handler for CountingHandler {
 
 /// A `Handler` with nothing of its own to serve — the honest three lines
 /// a `dial_local` caller passes when it only wants to send, per the
-/// messaging-architect review §1b(ii).
+/// design review §1b(ii).
 struct NoopHandler;
 
 #[async_trait]

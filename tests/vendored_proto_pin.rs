@@ -9,7 +9,7 @@
 //! `scripts/check-vendored-proto.sh` runs this same check in CI before
 //! cargo does. It is duplicated here on purpose, for two reasons:
 //!
-//! 1. `make test` / `cargo test` catches the drift locally, without
+//! 1. `cargo test` catches the drift locally, without
 //!    depending on anyone remembering to run the script.
 //! 2. The pin then travels with the test suite rather than only with the
 //!    pipeline definition, so a fork or a different CI system still gets
@@ -22,9 +22,8 @@ use sha2::{Digest, Sha256};
 /// SHA-256 of the canonical `quickring.v1` schema this crate is pinned to.
 ///
 /// Canonical source: `slash-builder/hearth`
-/// `proto/quickring/v1/quickring.proto` @ `feat/qr-210-tpublish-no-retain`
-/// (the QR-210 `TPublish.no_retain` add; re-pin to the merged commit once
-/// that PR lands).
+/// `proto/quickring/v1/quickring.proto` @ merged commit
+/// `037a81b852e4b1cd90f5c2b295847f66ae8e92f9` (see `proto/VENDORED.md`).
 ///
 /// Must equal the hash recorded in
 /// `proto/quickring/v1/quickring.proto.sha256`; the test below asserts
@@ -62,7 +61,7 @@ fn the_vendored_schema_matches_its_pin() {
          editing the pin to match a locally-modified .proto: land the change\n\
          in slash-builder/hearth first, then re-vendor per proto/VENDORED.md.\n\
          A re-vendor that moves any golden byte (tests/golden_vectors.rs) is a\n\
-         WIRE CHANGE and needs the messaging-architect's ruling.\n"
+         WIRE CHANGE and needs the maintainer's ruling.\n"
     );
 }
 

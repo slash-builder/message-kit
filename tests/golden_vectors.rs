@@ -10,13 +10,13 @@
 //! `fabric-kit`, the hub, the gateway and Courier all speak `quickring.v1`
 //! **today**, from their own vendored copies of the schema. When
 //! `fabric-kit` stops generating its own envelope types and consumes
-//! message-kit's instead (QR-13), the invariant that has to hold is not
+//! message-kit's instead, the invariant that has to hold is not
 //! "the code compiles" but **"the bytes on the wire did not move."** These
 //! goldens are that proof, and this suite is the gate the extraction sits
 //! behind.
 //!
 //! A golden byte moving is therefore never a test to update — it is a
-//! **wire change**, and it needs a ruling from the messaging-architect and
+//! **wire change**, and it needs a ruling from the maintainer and
 //! a coordinated bump (see `docs/messagekit-protocol.md` §8), not a
 //! re-bless.
 //!
@@ -27,7 +27,7 @@
 //! through `message_kit::generated` (private) or any deep module path. That
 //! is deliberate and is the lock bar: if a future vector cannot be written
 //! against the public surface alone, `lib.rs` is what gets fixed, not this
-//! file. (The message-kit PR #2 lesson: an in-crate suite passed 27/27
+//! file. (An earlier lesson: an in-crate suite passed 27/27
 //! while no external caller could construct a single request body.)
 //!
 //! ## Re-blessing
@@ -183,7 +183,7 @@ fn corpus() -> Vec<Vector> {
         v(
             "t_subscribe",
             5,
-            // QR-134: forward-only by construction. `since_ms` (field 2) is
+            // Forward-only by construction. `since_ms` (field 2) is
             // `reserved` in the canonical schema and does not exist here.
             Body::TSubscribe(TSubscribe {
                 topic: "account/acct-1/feed".into(),
@@ -645,7 +645,7 @@ fn every_vector_encodes_byte_identically_to_its_golden() {
          THIS IS A WIRE CHANGE, not a stale test. `fabric-kit`, the hub, the gateway\n\
          and Courier all speak quickring.v1 from their own vendored copies; a byte that\n\
          moves here is a byte that moves between shipped implementations.\n\n\
-         Do NOT re-bless to make this pass. Take it to the messaging-architect: it is\n\
+         Do NOT re-bless to make this pass. Take it to the maintainer: it is\n\
          either (a) an unintended consequence of a schema re-vendor -- revert it, or\n\
          (b) a deliberate break, which is a major-version bump with a coordinated\n\
          rollout (docs/messagekit-protocol.md section 8.3), never an in-place edit.\n",
@@ -749,7 +749,7 @@ fn no_golden_exceeds_the_frame_ceiling() {
 #[test]
 fn the_wire_constants_are_pinned() {
     // These two are wire facts, not crate metadata. WIRE_PROTOCOL changes
-    // only at QR-33 (a coordinated break); MAX_ENVELOPE_BYTES is a hard
+    // only at the planned package rename (a coordinated break); MAX_ENVELOPE_BYTES is a hard
     // ceiling both transports share.
     assert_eq!(WIRE_PROTOCOL, "quickring.v1");
     assert_eq!(MAX_ENVELOPE_BYTES, 1 << 20);

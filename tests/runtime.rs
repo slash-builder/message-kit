@@ -9,8 +9,8 @@
 //! `Origin`/`RemoteTransport`/`DeathNotification` exercised against a real
 //! `AF_UNIX SOCK_SEQPACKET` bus — not mocked sockets, not simulated death.
 //!
-//! **Moved here from `src/runtime_tests.rs`** per the messaging-architect's
-//! review (#pullrequestreview-5030586439 §2): the frozen re-export list
+//! **Moved here from `src/runtime_tests.rs`** per the maintainer's
+//! review (§2): the frozen re-export list
 //! used to expose `Body`, `RError`, and `ErrorCode` but keep every
 //! concrete payload type (`TPing`, `RPing`, `TVersion`, ...) crate-private,
 //! which meant an external crate — including an external `tests/*.rs`
@@ -112,8 +112,8 @@ impl Handler for RecordingHandler {
 }
 
 /// A `Handler` with nothing of its own to serve — the honest three lines a
-/// `dial_local` caller passes when it only wants to send (messaging-
-/// architect review §1b(ii)).
+/// `dial_local` caller passes when it only wants to send (design
+/// review §1b(ii)).
 struct NoopHandler;
 
 #[async_trait]
@@ -169,7 +169,7 @@ async fn in_process_delivery_uses_tag_zero() {
         .expect("deliver failed");
 
     // `deliver()` now only enqueues onto the endpoint's dispatch mailbox
-    // (messaging-architect review §1f) rather than calling the handler
+    // (design review §1f) rather than calling the handler
     // inline and waiting for it to finish -- so unlike before this fix,
     // the handler running is *not* synchronous with `deliver()` returning.
     wait_until(|| handler.call_count() == 1).await;
@@ -178,7 +178,7 @@ async fn in_process_delivery_uses_tag_zero() {
 
 #[tokio::test]
 async fn deliver_rejects_a_request_kind_body() {
-    // The exact bug the messaging-architect's review flagged (§1e): this
+    // The exact bug the design review flagged (§1e): this
     // used to be `in_process_delivery_uses_tag_zero`'s own body, sent via
     // `deliver()` and asserted as correct. A `TPing` is `Kind::Request`;
     // `deliver()` must reject it before it ever reaches a socket or the
@@ -352,8 +352,8 @@ async fn death_notification_fires_on_a_real_socket_eof() {
 
 #[tokio::test]
 async fn dial_local_allocates_a_fresh_id_that_never_collides_with_the_dialers_own_endpoints() {
-    // Reproduces the exact setup the messaging-architect's review names
-    // as the live bug (#pullrequestreview-5030586439 §1b(i)): `EndpointId`
+    // Reproduces the exact setup the design review names
+    // as the live bug (§1b(i)): `EndpointId`
     // is allocated from a *per-Router* counter, so two independent
     // routers each mint `EndpointId(1)` for their first registration.
     let router_a = Router::new();
@@ -431,7 +431,7 @@ fn unique_peer_socket_path() -> std::path::PathBuf {
 #[tokio::test]
 async fn d_after_t_r_round_trips_over_a_dial_local_connection() {
     // Reproduces the protocol's canonical multi-step pattern the
-    // messaging-architect's review names explicitly (§1b(ii)): a T*
+    // the maintainer's review names explicitly (§1b(ii)): a T*
     // (`TPairClaim`) gets an immediate terminal R* (`RPairClaimed`), and
     // the real outcome arrives LATER, unsolicited, as a D*
     // (`DPairResult`) on tag 0 -- on the SAME connection. Under the old
@@ -905,7 +905,7 @@ async fn remote_request_round_trips_through_the_inbound_sink() {
     // off-box peer that answers instantly. Proves Messenger::request's
     // tag correlation against RemoteTransport end to end.
     //
-    // Rewritten against `Address::Topic` per the messaging-architect's
+    // Rewritten against `Address::Topic` per the maintainer's
     // review (§1d): the original version of this test addressed a
     // registered-then-immediately-dropped `EndpointId` and relied on the
     // router falling through to `RemoteTransport` for an id it didn't

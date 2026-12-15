@@ -29,8 +29,8 @@ impl fmt::Display for EndpointId {
 /// transparent. message-kit does not validate topic grammar; that
 /// belongs to the fabric/hub.
 ///
-/// `#[non_exhaustive]`: ruling from the messaging-architect's review
-/// (#pullrequestreview-5030586439 §1d). `EndpointId` is a strictly
+/// `#[non_exhaustive]`: ruling from the design review
+/// (§1d). `EndpointId` is a strictly
 /// process-local namespace — an id this router doesn't recognize is a
 /// caller bug, not an off-box address, and never falls through to
 /// [`crate::transport::RemoteTransport`] (see

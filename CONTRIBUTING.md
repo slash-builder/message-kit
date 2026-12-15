@@ -1,93 +1,85 @@
-# Contributing to Messaging Kit
+# Contributing to Message Kit
 
-Thanks for your interest. Contributions are welcome — bug reports,
-feature requests, documentation improvements, and code patches.
+Thanks for your interest. Contributions are welcome: bug reports, feature requests, documentation improvements and code patches.
 
 ## Quick reference
 
-| Item                 | Value                                                |
-|----------------------|------------------------------------------------------|
-| License              | Apache-2.0                                           |
-| Sign-off             | `git commit -s` (Developer Certificate of Origin)    |
-| Required approver    | A code owner — see [`.github/CODEOWNERS`](.github/CODEOWNERS) |
-| Primary CI           | Jenkins (`jenkins.softsurve.com`) — the `Jenkinsfile` runs here |
-| Conduct              | [Contributor Covenant 2.1](CODE_OF_CONDUCT.md) — reports to `conduct@lockamystudios.com` |
+| Item | Value |
+|---|---|
+| Licence | Apache-2.0 |
+| Sign-off | `git commit -s` (Developer Certificate of Origin) |
+| Required approver | A code owner: see [`.github/CODEOWNERS`](.github/CODEOWNERS) |
+| CI | GitHub Actions, on every pull request |
+| Conduct | [Contributor Covenant 2.1](CODE_OF_CONDUCT.md); reports to `conduct@slashbuilder.com` |
+| Security | [SECURITY.md](SECURITY.md); never a public issue |
 
 ## Before you start
 
-Open an issue first for substantial design changes — new public API
-surfaces, breaking changes, new dependencies. Small changes (typos,
-doc fixes, small bug fixes) can go straight to a PR.
+Open an issue first for substantial design changes: new public API surfaces, breaking changes, new dependencies. Small changes (typos, doc fixes, small bug fixes) can go straight to a pull request.
 
 ### Kit-specific invariants
 
 Three things are load-bearing and warrant an issue-first discussion:
 
-- **The Envelope shape** (`proto/v1/envelope.proto`). Every message in
-  the system rides this wrapper. Changes that break the envelope ripple
-  through every consumer of the bus.
-- **The T/R/D + RError grammar.** `tag`-keyed correlation is the
-  request / response semantic; preserving it is mandatory for the
-  router to work.
-- **The `RemoteTransport` seam.** Remote delivery is a *participant on
-  the bus* with a capability gate, never a parallel networking path.
+- **The envelope and its wire schema.** Every message rides this wrapper. The schema is **not owned by this repository**: `proto/quickring/v1/quickring.proto` is a pinned copy from [`slash-builder/hearth`](https://github.com/slash-builder/hearth) and is never edited here. A change to it belongs upstream and comes back as a re-vendor (see [proto/VENDORED.md](proto/VENDORED.md)).
+- **The T/R/D + `RError` grammar.** `tag`-keyed correlation is the request / response semantic; the router depends on it.
+- **The `RemoteTransport` seam.** Remote delivery is a participant on the bus behind a capability gate, never a parallel networking path.
+
+The golden vectors in `tests/golden/` are byte-exact. A change that moves any golden byte is a wire change: do not re-bless them to make a test pass.
 
 ## Local development
 
-```bash
-make all           # build + lint + test
-make build         # cargo build
-make test          # cargo test
-make lint          # cargo fmt --check + cargo clippy -D warnings
-make fmt           # cargo fmt --all
+```sh
+cargo build
+cargo test
+cargo fmt --all --check
+cargo clippy --all-targets --all-features -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features
+sh scripts/check-vendored-proto.sh   # the vendored schema matches its pin
+sh scripts/check-wire-only.sh        # the wire-only build pulls in no runtime dependency
 ```
 
-Requires:
-
-- **Rust 1.74+** (stable channel).
-- **`protoc`** on `PATH` — used by `prost-build` via `build.rs`. Install
-  with `apt-get install protobuf-compiler` on Debian/Ubuntu, `brew
-  install protobuf` on macOS.
-
-Linux is the runtime target (the local transport is `AF_UNIX
-SOCK_SEQPACKET`). The crate compiles on macOS / Windows for type-
-checking and IDE support.
+Requires Rust 1.81 or newer. No `protoc` and no other system dependency: the schema is compiled in pure Rust. The local bus is exercised by the tests on Linux, Android and other Unix systems (macOS); on Windows only the wire layer is built.
 
 ## Code style
 
-- `cargo fmt --all` — must produce no diff before PR.
-- `cargo clippy --all-targets --all-features -- -D warnings` — must
-  pass with zero warnings.
+- `cargo fmt --all` must produce no diff.
+- `cargo clippy --all-targets --all-features -- -D warnings` must pass with zero warnings.
+- Public items are documented, and `cargo doc` runs with warnings denied.
+
+## Continuous integration
+
+Every pull request runs formatting, clippy, docs, tests on Linux (x86-64 and arm64), macOS and Windows, the minimum-supported-Rust check, the two repository scripts above, `cargo-deny` (advisories, licences, sources), `cargo-semver-checks`, a hygiene check, and a DCO check.
 
 ## Pull request process
 
-1. Fork the repo and create a feature branch from `main`.
-2. Make changes; sign each commit with `git commit -s`.
-3. Run `make all` locally and confirm it passes.
-4. Push your branch and open a PR against `main`.
-5. Address review feedback. The code owner
-   (see [`.github/CODEOWNERS`](.github/CODEOWNERS)) must approve before
-   merge.
-6. The maintainer merges.
+1. Fork the repository and create a branch from `main`.
+2. Make your changes and sign off each commit with `git commit -s`.
+3. Run the commands above and confirm they pass.
+4. Open a pull request against `main` and address review feedback. A code owner must approve before merge.
+5. The maintainer merges (squash by default).
 
-## Developer Certificate of Origin
+## Sign your commits (DCO)
 
-Signing your commits with `-s` attests to the
-[Developer Certificate of Origin](https://developercertificate.org/).
+This project uses the [Developer Certificate of Origin 1.1](https://developercertificate.org/).
+By adding a `Signed-off-by` line you certify that you wrote the change or have the right to submit it
+under the project's licence (Apache-2.0).
 
-## License
+```sh
+git commit -s -m "your message"      # adds: Signed-off-by: Your Name <you@example.com>
+git rebase --signoff main            # add the line to commits you already made
+```
 
-By submitting a contribution, you agree it will be licensed under the
-[Apache License 2.0](LICENSE).
+Use your real name and a working email address. A check on every pull request fails if any
+non-merge commit is missing the line.
+
+Under section 5 of the Apache License 2.0, a contribution you submit is licensed under the same
+terms as the project unless you state otherwise. There is no separate contributor agreement.
 
 ## Code of Conduct
 
-This project follows the [Contributor Covenant](CODE_OF_CONDUCT.md).
-Report problems to **conduct@lockamystudios.com**.
+This project follows the [Contributor Covenant](CODE_OF_CONDUCT.md). Be kind, assume good intent, and report problems to **conduct@slashbuilder.com**.
 
 ## About
 
-Messaging Kit is part of the **Lockamy Studios Kit ecosystem**. The
-canonical remote-transport implementation lives in the
-[Quickring](https://github.com/quickring) org as the "Current" daemon.
-See [`AGENT.md`](AGENT.md) for design notes.
+Message Kit is part of the **SlashBuilder Kit ecosystem**. See the [README](README.md) for the project overview.

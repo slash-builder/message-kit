@@ -1,8 +1,8 @@
 //! # Messaging Kit
 //!
 //! messagekit: local IPC base, `AF_UNIX SOCK_SEQPACKET` router, T/R/D +
-//! RError grammar, and the canonical message envelope for the Lockamy
-//! Studios ecosystem.
+//! RError grammar, and the canonical message envelope for the SlashBuilder
+//! Kit ecosystem.
 //!
 //! Quickring's Current daemon plugs in as the remote-transport provider —
 //! see Fabric Kit (`quickring/fabric-kit`).
@@ -34,10 +34,9 @@
 //! that module's doc for why it exists and why it isn't a blanket
 //! re-export.
 //!
-//! See `AGENT.md`, `docs/messagekit-protocol.md` (the base wire contract),
-//! and `softsurve/sol/weekly/2026-05-kit-model-lock.md`.
+//! See `docs/messagekit-protocol.md` (the base wire contract).
 //!
-//! # Features (CLUS-163)
+//! # Features
 //!
 //! | feature | default | what it adds |
 //! |---|---|---|
@@ -46,8 +45,8 @@
 //!
 //! The wire layer (envelope types, codec, `messages`, `MessageError`,
 //! `WIRE_PROTOCOL`) is always available. A client that only needs the wire
-//! uses `message-kit = { version = "0.1", default-features = false }` and
-//! pulls in none of the local-bus runtime (ADR-0007 in `quickring/fabric-kit`).
+//! uses `slashbuilder-message-kit = { version = "0.2", default-features = false }` and
+//! pulls in none of the local-bus runtime (see `fabric-kit`).
 //!
 //! # 🔒 The v0.1 frozen surface
 //!
@@ -80,8 +79,8 @@
 //!
 //! ## What is deliberately NOT in the freeze
 //!
-//! The remote-transport **provider** (the Hearth daemon, QR-15 — v0.1 ships
-//! the seam, not an implementation); the QR-33 package rename; directed
+//! The remote-transport **provider** (the Hearth daemon — v0.1 ships
+//! the seam, not an implementation); the planned package rename; directed
 //! off-box addressing (it arrives as a new `Address` variant, which is why
 //! that enum is `#[non_exhaustive]`); topic-grammar validation (the
 //! fabric's); catch-up / presence / pairing *semantics* (the fabric's — the
@@ -118,7 +117,7 @@ mod local_bus;
 //
 // Additions are additive and allowed; a removal, a rename, or a signature
 // change is a breaking change to a published kit contract. `generated` stays
-// private on purpose: `messages` is the stable path across QR-33.
+// private on purpose: `messages` is the stable path across the planned package rename.
 // ---------------------------------------------------------------------------
 
 // Wire layer: always compiled (see `[features]` in Cargo.toml).
@@ -129,7 +128,7 @@ pub mod messages;
 
 // DeathNotification, Handler, Messenger, Origin, Address/EndpointId, the
 // Router and the RemoteTransport seam: the local-bus runtime, behind the
-// default-on `runtime` feature (CLUS-163). Module paths are unchanged.
+// default-on `runtime` feature. Module paths are unchanged.
 #[cfg(feature = "runtime")]
 pub mod address;
 #[cfg(feature = "runtime")]
@@ -167,8 +166,8 @@ pub use transport::RemoteTransport;
 /// The frozen wire token (interface spec §1.4, §5). Carried in
 /// `TVersion.version` / `RVersion.version` for protocol negotiation — the
 /// load-bearing string, not this crate's own version. **Not** safe to
-/// change ahead of QR-33 (a coordinated wire break sequenced by the
-/// messaging-architect); see the spec's §5 table.
+/// change ahead of the planned package rename (a coordinated wire break
+/// sequenced by the maintainer); see the spec's §5 table.
 pub const WIRE_PROTOCOL: &str = "quickring.v1";
 
 /// Crate version, sourced from `Cargo.toml`.

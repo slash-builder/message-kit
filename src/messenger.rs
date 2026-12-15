@@ -30,8 +30,7 @@ enum Target {
     /// The addressed endpoint is registered on this same `Router`
     /// instance — dispatched through its dedicated local-dispatch
     /// mailbox, never called inline on the caller's task (see
-    /// [`crate::router::LocalConn`] and the messaging-architect review
-    /// #pullrequestreview-5030586439 §1f).
+    /// [`crate::router::LocalConn`] and the design review §1f).
     Local(LocalConn),
     /// The addressed endpoint was reached via
     /// [`crate::router::Router::dial_local`] — a real local-bus `AF_UNIX`
@@ -48,7 +47,7 @@ enum Target {
     },
     /// `Address::Endpoint(id)` named an id this router doesn't recognize
     /// — neither a registered handler nor a dialed connection. Always
-    /// [`MessageError::NoRoute`] (messaging-architect review §1d): an
+    /// [`MessageError::NoRoute`] (design review §1d): an
     /// unrecognized `EndpointId` is a caller bug (a stale or typo'd id),
     /// never assumed to be off-box.
     NoRoute(String),
@@ -86,8 +85,7 @@ impl Messenger {
     /// Rejects any `body` that doesn't classify as [`Kind::Delivery`] with
     /// [`MessageError::GrammarViolation`], *before* it reaches a socket or
     /// the local dispatch mailbox — the T/R/D grammar (interface spec §1)
-    /// is enforced here, not just documented (messaging-architect review
-    /// §1e).
+    /// is enforced here, not just documented (design review §1e).
     pub async fn deliver(&self, body: Body) -> Result<(), MessageError> {
         if body.kind() != Kind::Delivery {
             return Err(MessageError::GrammarViolation(
@@ -139,7 +137,7 @@ impl Messenger {
     ///
     /// Rejects any `body` that doesn't classify as [`Kind::Request`] with
     /// [`MessageError::GrammarViolation`], before it reaches a socket or
-    /// the local dispatch mailbox (messaging-architect review §1e).
+    /// the local dispatch mailbox (design review §1e).
     pub async fn request(&self, body: Body) -> Result<Body, MessageError> {
         if body.kind() != Kind::Request {
             return Err(MessageError::GrammarViolation(
@@ -249,7 +247,7 @@ impl Messenger {
 
     /// A [`DeathNotification`] for this messenger's target: local-drop,
     /// dialed-connection EOF, or remote-transport-unready/`DSessionRevoked`,
-    /// depending on how this `Messenger` resolved. A [`Target::NoRoute`]
+    /// depending on how this `Messenger` resolved. A `Target::NoRoute`
     /// messenger reports itself already dead — there was never anything
     /// alive to watch.
     pub fn watch(&self) -> DeathNotification {

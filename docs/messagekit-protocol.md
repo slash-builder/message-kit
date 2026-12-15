@@ -1,7 +1,7 @@
 # messagekit — the base message protocol
 
 **Status:** normative for the base layer, v0.1 (frozen surface).
-**Owner:** messaging-architect (Lockamy Studios).
+**Owner:** the SlashBuilder maintainers.
 **Companion documents:**
 `slash-builder/hearth` `docs/protocol.md` (the Hearth fabric protocol —
 normative for everything true only because a message crossed the network),
@@ -59,7 +59,7 @@ beyond `tag`.
 **Serialization is protobuf**, canonical `quickring.v1`. An implementation
 MUST NOT define a second wire format, a JSON alternative used on the same
 transport, or a "compact" variant. (A JSON *profile* for protobuf-less
-platforms is tracked as QR-31 and, if it ever ships, is a distinct
+platforms is a possible future profile and, if it ever ships, is a distinct
 transport profile of the same schema — not a second schema.)
 
 ### 1.1 Framing
@@ -175,7 +175,7 @@ specified in `hearth/docs/protocol.md`.
 > **Known gap — `ENDPOINT_UNREACHABLE = 14`.** A `T*` aimed at a local
 > endpoint that is not exposed to remote senders, or not registered at all,
 > deserves its own base-layer code. The vocabulary is ratified
-> (data-architect, 2026-08-26) but the value has **not** landed in the
+> (the maintainer, 2026-08-26) but the value has **not** landed in the
 > canonical schema. Until it does, implementations emit
 > `TEMPORARILY_UNAVAILABLE` as a deliberate stopgap — not `INTERNAL`, which
 > means "hub-side bug, report to ops" and would let any unauthenticated
@@ -458,7 +458,7 @@ not a silent stall.
 An envelope arm's payload fields are **not** this document's, and not
 messagekit's. What a payload *says* — its field shapes, enum vocabularies,
 and state machines — belongs to the layer that defines the message, and its
-data model belongs to `data-architect`.
+data model belongs to `the maintainer`.
 
 The practical test:
 
@@ -508,7 +508,7 @@ subprotocol string and endpoint path, all agents and SDKs shipping together,
 and the hub serving N and N+1 concurrently for **at least 90 days**.
 
 The pending package rename (`quickring.v1` → the Hearth name) is exactly
-such a coordinated break — QR-33 — and is deliberately **not** folded into
+such a coordinated break and is deliberately **not** folded into
 any refactor, extraction, or re-vendor. Package name and generated module
 paths are source-only; the *token* (§1.4), the WebSocket subprotocol id, and
 the hub's N/N+1 window are what make it a break.
@@ -566,7 +566,7 @@ following is an oversight:
 
 | Not present | Why, and where it lives instead |
 |---|---|
-| **A remote-transport provider** | v0.1 ships the *seam* (the trait + inbound half), not an implementation. The Hearth daemon is QR-15. |
+| **A remote-transport provider** | v0.1 ships the *seam* (the trait + inbound half), not an implementation. The Hearth daemon is future work. |
 | **Directed off-box addressing** | `EndpointId` cannot name an off-box object (§4.1). It arrives later as a new `Address` variant, additively. |
 | **Topic-grammar validation** | The fabric's / the hub's. messagekit keeps no topic registry. |
 | **Catch-up, presence, pairing semantics** | Fabric layer. The base layer carries their envelopes without interpreting them. |
@@ -574,7 +574,7 @@ following is an oversight:
 | **An IDL / interface-description layer** | The envelope is the contract. No generated service stubs. |
 | **A second wire format** | One format, one schema, forever within a major version. |
 | **`ENDPOINT_UNREACHABLE = 14`** | Ratified but not yet in the canonical schema; stopgap documented in §2.3. |
-| **The QR-33 rename** | A coordinated wire break (§8.3), deliberately not folded into anything else. |
+| **The package rename** | A coordinated wire break (§8.3), deliberately not folded into anything else. |
 | **Multi-provider / multi-fabric routing** | One off-box slot (§6.1). This is a typed message pipeline for one OS and one fabric — not a generic broker. |
 
 ---

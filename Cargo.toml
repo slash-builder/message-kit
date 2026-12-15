@@ -1,55 +1,52 @@
 [package]
-name = "message-kit"
+name = "slashbuilder-message-kit"
 version = "0.2.0"
-authors = ["Douglas Lockamy <dlockamy@lockamystudios.com>"]
 edition = "2021"
-description = "messagekit: local IPC base, AF_UNIX SOCK_SEQPACKET router, T/R/D + RError grammar, and the canonical Lockamy Studios message envelope"
+rust-version = "1.81"
+description = "Local IPC base for Rust: AF_UNIX SOCK_SEQPACKET router, T/R/D + RError message grammar, and the canonical protobuf message envelope"
 repository = "https://github.com/slash-builder/message-kit"
+homepage = "https://github.com/slash-builder/message-kit"
+documentation = "https://docs.rs/slashbuilder-message-kit"
 license = "Apache-2.0"
+readme = "README.md"
 keywords = ["messaging", "ipc", "protobuf", "afunix", "kit"]
 categories = ["network-programming", "asynchronous"]
-# CLUS-42: this repo's Jenkinsfile sets CARGO_HOME=$WORKSPACE/.cargo and
-# writes real Nexus credentials there for the publish step, then runs
-# `cargo publish --allow-dirty` from that same directory -- which
-# suppresses cargo's own "untracked files in the package root" warning.
-# Without this exclude, .cargo/credentials.toml (and the downloaded
-# registry cache) would ship inside the published crate, exactly as
-# confirmed live in slash-builder/storage-kit 0.1.1 on Nexus. See that
-# repo's fix/exclude-cargo-dir-from-package PR for the full incident.
-# .cargo/config.toml itself (the Nexus registry index pointer,
-# intentionally git-tracked, no secret) stays included.
-# The arm64 cross leg builds into target-aarch64/ in the same workspace the Publish stage packages from;
-# the Jenkinsfile removes it, and this keeps it out of the crate even if it is left behind.
-exclude = [".cargo/credentials.toml", ".cargo/registry/", ".cargo/.package-cache", ".cargo/.package-cache-mutate", ".cargo/.global-cache", "target-aarch64/"]
+# An allow-list, not an exclude: nothing but the library, its build script, the vendored schema, the docs and the
+# licence can ship by accident.
+include = [
+    "/src/",
+    "/build.rs",
+    "/proto/",
+    "/docs/",
+    "/README.md",
+    "/LICENSE",
+    "/CHANGELOG.md",
+]
 
+# The library keeps the short name `message_kit` so `use message_kit::...` is unchanged for every consumer; only the
+# published package name carries the `slashbuilder-` prefix.
 [lib]
+name = "message_kit"
 path = "src/lib.rs"
 
 [features]
-# CLUS-163 (ADR-0007's required follow-up). `runtime` is the DeviceNix local-bus
-# runtime: `Router`, `Messenger`, `Handler`, `Origin`, `Address`,
-# `DeathNotification`, the `RemoteTransport` seam, and the `AF_UNIX
-# SOCK_SEQPACKET` bus under them. It is ON by default, so every existing
-# consumer (`message-kit = "0.1"`) sees exactly the surface it has today.
+# `runtime` is the local-bus runtime: `Router`, `Messenger`, `Handler`, `Origin`, `Address`,
+# `DeathNotification`, the `RemoteTransport` seam, and the `AF_UNIX SOCK_SEQPACKET` bus under them. It is ON by
+# default, so every existing consumer sees exactly the surface it has today.
 #
-# The wire layer (`Envelope`/`Body`/`RError`/`ErrorCode`/`Kind`, `encode`/
-# `decode`, `MAX_ENVELOPE_BYTES`, `WIRE_PROTOCOL`, `MessageError`, and the
-# `messages` facade) is ALWAYS compiled. A client that only speaks the wire
-# (the Quickring hub, fabric-kit, Courier's Apple targets) depends on it with
-# `default-features = false` and gets none of tokio, tokio-seqpacket,
-# async-trait or libc in its tree. Cargo features can only add, so "wire-only"
-# is spelled as the absence of the default feature rather than a feature of its
-# own. `scripts/check-wire-only.sh` enforces the dependency claim.
+# The wire layer (`Envelope`/`Body`/`RError`/`ErrorCode`/`Kind`, `encode`/`decode`, `MAX_ENVELOPE_BYTES`,
+# `WIRE_PROTOCOL`, `MessageError`, and the `messages` facade) is ALWAYS compiled. A client that only speaks the wire
+# depends on it with `default-features = false` and gets none of tokio, tokio-seqpacket, async-trait or libc in its
+# tree. Cargo features can only add, so "wire-only" is spelled as the absence of the default feature rather than a
+# feature of its own. `scripts/check-wire-only.sh` enforces the dependency claim.
 default = ["runtime"]
 runtime = ["dep:tokio", "dep:async-trait", "dep:libc", "dep:tokio-seqpacket", "dep:tracing"]
-# Force the 4-byte BE length-prefixed AF_UNIX SOCK_STREAM local-bus backend
-# even on Linux/Android (where AF_UNIX SOCK_SEQPACKET is otherwise selected by
-# default). Purely selects the local-bus framing backend; adds no dependencies.
+# Force the 4-byte BE length-prefixed AF_UNIX SOCK_STREAM local-bus backend even on Linux/Android (where AF_UNIX
+# SOCK_SEQPACKET is otherwise selected by default). Purely selects the local-bus framing backend; adds no dependencies.
 force-stream = []
 
 [build-dependencies]
-# Pure-Rust protobuf toolchain — no system `protoc` needed (see build.rs).
-# Matches quickring/fabric-kit's build.rs pattern exactly.
+# Pure-Rust protobuf toolchain: no system `protoc` is needed (see build.rs).
 prost-build = "0.13"
 protox = "0.7"
 
@@ -61,38 +58,25 @@ bytes = "1"
 tracing = { version = "0.1", optional = true }
 thiserror = "1.0"
 async-trait = { version = "0.1", optional = true }
-# Just `getuid()`/`getgid()`/`getpid()` for `Origin::current_process()` —
-# universal, no socket dependency. See the `tokio-seqpacket` target-table
-# below for why the local-bus transport itself is not a plain dependency.
+# Just `getuid()`/`getgid()`/`getpid()` for `Origin::current_process()`: universal, no socket dependency. See the
+# `tokio-seqpacket` target table below for why the local-bus transport itself is not a plain dependency.
 libc = { version = "0.2", optional = true }
 
-# The local `AF_UNIX SOCK_SEQPACKET` bus (`Router::register`/
-# `Router::dial_local`) is a Linux/Android-only OS facility — macOS's own
-# kernel returns `EPROTONOSUPPORT` for `socket(AF_UNIX, SOCK_SEQPACKET, 0)`
-# (confirmed directly against a `getsockopt`-based probe, not inferred from
-# a library error), and no version of `tokio-seqpacket` can change that.
-# `tokio-seqpacket` 0.9.1's own macOS `cfg` arm is additionally broken at
-# compile time regardless (unresolved `getpeereid`/`SOL_LOCAL`/
-# `LOCAL_PEEREPID` imports, `.as_mut_ptr()` on scalars) — see
-# `src/router.rs`'s module doc and CHANGELOG.md for the full story. Scoping
-# the dependency itself to the only OSes where the underlying syscall exists
-# turns a broken universal build into an honest, gated one; `src/router.rs`
-# provides a `cfg(not(...))` fallback for `register`/`dial_local` that
-# returns a clear `Unsupported` error on every other platform, so the crate
-# still builds and the `Router`/`Endpoint` public surface (frozen, v0.1)
-# does not change shape across platforms.
+# The local `AF_UNIX SOCK_SEQPACKET` bus (`Router::register`/`Router::dial_local`) is a Linux/Android-only OS
+# facility: macOS's kernel returns `EPROTONOSUPPORT` for `socket(AF_UNIX, SOCK_SEQPACKET, 0)`, and no version of
+# `tokio-seqpacket` can change that. `tokio-seqpacket` 0.9.1's own macOS `cfg` arm is additionally broken at compile
+# time regardless. Scoping the dependency to the only OSes where the underlying syscall exists turns a broken
+# universal build into an honest, gated one; `src/router.rs` provides a `cfg(not(...))` fallback for
+# `register`/`dial_local` that returns a clear `Unsupported` error on every other platform, so the crate still builds
+# and the `Router`/`Endpoint` public surface does not change shape across platforms.
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
-# `tokio::net` has no `SOCK_SEQPACKET` support (verified against the
-# pinned tokio version before adding this — see the PR description).
-# `tokio-seqpacket` wraps AF_UNIX SOCK_SEQPACKET for tokio via
-# `AsyncFd`/mio underneath, and its `UCred`/`peer_cred()` gives us
-# SO_PEERCRED for `Origin::Local` for free.
+# `tokio::net` has no `SOCK_SEQPACKET` support. `tokio-seqpacket` wraps AF_UNIX SOCK_SEQPACKET for tokio via
+# `AsyncFd`/mio underneath, and its `UCred`/`peer_cred()` gives us SO_PEERCRED for `Origin::Local` for free.
 tokio-seqpacket = { version = "0.9", optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["full", "test-util"] }
 pretty_assertions = "1.4"
-# Test-only: the vendored-schema pin check (tests/vendored_proto_pin.rs),
-# so `cargo test` enforces the same drift gate CI does. Deliberately a
-# dev-dependency — nothing in the shipped crate hashes anything.
+# Test-only: the vendored-schema pin check (tests/vendored_proto_pin.rs), so `cargo test` enforces the same drift
+# gate CI does. Deliberately a dev-dependency: nothing in the shipped crate hashes anything.
 sha2 = "0.10"
