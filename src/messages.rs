@@ -2,8 +2,8 @@
 //! types.
 //!
 //! This corrects a gap in the interface spec's original §4 re-export list,
-//! per the messaging-architect's review
-//! (#pullrequestreview-5030586439 §2): `crate::envelope` re-exports
+//! per the design review
+//! (§2): `crate::envelope` re-exports
 //! `Envelope`, `Body`, `RError`, `ErrorCode`, `Kind` (unchanged, see that
 //! module), but `Body` is a generated `oneof` whose concrete arms —
 //! `TPing`, `RPing`, `TVersion`, and the rest — stayed crate-private. An
@@ -16,15 +16,15 @@
 //! The fix is this façade, **not** widening `crate::generated` itself.
 //! `crate::generated::v1` stays private — the intent behind the original
 //! §4 ruling ("keep the generated module private") was path *stability*,
-//! not payload *inaccessibility*, and that intent was right. At QR-33 the
+//! not payload *inaccessibility*, and that intent was right. At the planned package rename the
 //! proto package and generated Rust module path both rename
 //! (`quickring.v1` → the Hearth name); the interface spec classifies that
 //! as a source-only rename with zero wire consequence. If downstream
 //! crates imported through the generated path, a rename with no wire
 //! impact would become a breaking change for every consumer. Importing
 //! through `message_kit::messages::TPing` instead means that path
-//! survives QR-33 unchanged. **`message_kit::messages::*` paths are
-//! stable across QR-33 — do not "helpfully" flatten this back into a
+//! survives that rename unchanged. **`message_kit::messages::*` paths are
+//! stable across that rename — do not "helpfully" flatten this back into a
 //! glob re-export of the generated module later.**
 //!
 //! Every type below is hand-listed deliberately, not pulled in with

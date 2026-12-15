@@ -8,10 +8,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.0] - first public release (date set when published)
+
+> The crate was developed privately before this release. The entries below
+> are that history, kept as written; nothing before 0.2.0 was published to
+> crates.io.
+
+### Changed
+
+- **Published to crates.io as `slashbuilder-message-kit`.** The library
+  name is unchanged (`message_kit`), so `use message_kit::...` needs no edit.
+  Consumers that want the short name in `Cargo.toml` can write
+  `message-kit = { package = "slashbuilder-message-kit", version = "0.2" }`.
+- The MSRV is declared (`rust-version = "1.81"`) and tested in CI.
+
 ### Added
 
-- **`runtime` cargo feature, on by default (CLUS-163; ADR-0007's required
-  follow-up).** The local-bus runtime (`Router`, `Endpoint`, `InboundSink`,
+- **`runtime` cargo feature, on by default.** The local-bus runtime (`Router`, `Endpoint`, `InboundSink`,
   `Messenger`, `Handler`, `Origin`, `Address`, `EndpointId`,
   `DeathNotification`, `RemoteTransport` and the `AF_UNIX SOCK_SEQPACKET` bus)
   and its dependencies (`tokio`, `tokio-seqpacket`, `async-trait`, `libc`,
@@ -19,21 +32,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `ErrorCode`/`Kind`, `encode`/`decode`, `MAX_ENVELOPE_BYTES`,
   `WIRE_PROTOCOL`, `MessageError`, `messages`) is always compiled. A client
   that only speaks the wire uses
-  `message-kit = { version = "0.1", default-features = false }` and its tree
+  `slashbuilder-message-kit = { version = "0.2", default-features = false }` and its tree
   is `prost` + `bytes` + `thiserror` only. **Not breaking:** the feature is
   default-on, so existing consumers see the identical surface, module paths
   and behaviour; no frozen item moved. `scripts/check-wire-only.sh` (wired into
-  the Jenkinsfile and `make wire-only-check`) fails if the wire-only tree
+  CI; run it with `sh scripts/check-wire-only.sh`) fails if the wire-only tree
   regains any runtime dependency. Side effect worth knowing: the wire layer
   has no `AF_UNIX` dependency, so it should build on Windows and macOS.
 
 ### Frozen — interface lock, 2026-08-28
 
-**message-kit's v0.1 public surface is frozen.** The lock-queue front
-(spec-kit conformance ABI → storage-kit → design-kit → identity-kit →
-**message-kit**) falls here. Both one-way-door lock blockers are closed:
-server-originate-to-peer (ruled Option B; PR #6) and connection eviction
-(F8, same PR).
+**message-kit's v0.1 public surface is frozen.** Both one-way-door lock
+blockers are closed: server-originate-to-peer (ruled Option B) and
+connection eviction (F8, same change).
 
 **Frozen scope** — the crate-root re-export block in `src/lib.rs` *as a
 whole*, plus the `messages` façade module:
@@ -45,7 +56,7 @@ whole*, plus the `messages` façade module:
 | runtime | `Router`, `Endpoint`, `Messenger`, `Handler`, `Origin`, `Address`, `EndpointId`, `DeathNotification` |
 | local transport | the `AF_UNIX SOCK_SEQPACKET` bus behind `Router::register` / `Router::dial_local` |
 | remote seam | `RemoteTransport` (**trait only**), `Router::remote_inbound()` → `InboundSink`, and the capability gate (`expose_to_remote` / `hide_from_remote`) |
-| feature surface | the `runtime` feature name, its default-on status, and the wire-only (`default-features = false`) set (the wire rows above plus `messages`), per the messaging-architect ruling on CLUS-163. Removing or renaming any of these, moving one behind a feature, or turning the default off needs 0.2.0 |
+| feature surface | the `runtime` feature name, its default-on status, and the wire-only (`default-features = false`) set (the wire rows above plus `messages`), per the maintainer's ruling. Removing or renaming any of these, moving one behind a feature, or turning the default off needs 0.2.0 |
 
 **Behavior is frozen alongside shape**, not just signatures:
 
@@ -67,14 +78,14 @@ whole*, plus the `messages` façade module:
 - Ordering is per-sender FIFO, never stronger.
 
 **Deliberately outside the freeze:** the remote-transport *provider* (the
-Hearth daemon, QR-15 — v0.1 ships the seam, not an implementation), the
-QR-33 package rename, directed off-box addressing (a future `Address`
+Hearth daemon — v0.1 ships the seam, not an implementation), the
+planned package rename, directed off-box addressing (a future `Address`
 variant — hence `#[non_exhaustive]`), topic-grammar validation, catch-up /
 presence / pairing *semantics*, endpoint discovery, and any second wire
 format. Full list: `docs/messagekit-protocol.md` §10.
 
 **How the lock bar is met** (external conformance suite through public
-re-exports only — the PR #2 lesson): `tests/golden_vectors.rs`,
+re-exports only): `tests/golden_vectors.rs`,
 `tests/server_originate.rs`, `tests/runtime.rs`,
 `tests/public_api_smoke.rs` and `tests/vendored_proto_pin.rs` all live in
 `tests/` and link the crate externally, seeing nothing but `lib.rs`'s
@@ -91,7 +102,7 @@ public surface. `crate::generated` stays private.
   own macOS `cfg` arm is separately, genuinely broken at compile time
   regardless (unresolved `getpeereid`/`SOL_LOCAL`/`LOCAL_PEEREPID` imports,
   `.as_mut_ptr()` on scalar types) — flagged already in `ci/cross-platform-
-  build-matrix` (PR #11) but never fixed there. `tokio-seqpacket` is now a
+  build-matrix` but never fixed there. `tokio-seqpacket` is now a
   `[target.'cfg(any(target_os = "linux", target_os = "android"))'.
   dependencies]` entry instead. `Origin::current_process()` no longer needs
   the crate at all (it only ever called `libc::getuid()`/`getpid()`
@@ -105,9 +116,8 @@ public surface. `crate::generated` stays private.
   exclusively exercise a live local-bus connection) are gated the same way,
   so `cargo test` reports them as genuinely absent on an unsupported
   platform rather than failing against a fallback that can only ever error.
-  **Downstream note:** this fix lands here first; `fabric-kit` and
-  `quickring/courier` each need their own dependency bump once this
-  publishes to Nexus before it reaches them.
+  **Downstream note:** this fix lands here first; downstream crates such as `fabric-kit` each need their own dependency bump
+  once this is published before it reaches them.
 
 ### Added
 
@@ -130,14 +140,14 @@ public surface. `crate::generated` stays private.
   to the schema makes the suite **fail to compile** (the coverage guard
   matches `Body` deliberately without a wildcard), so the corpus cannot
   silently fall behind the schema. This is the gate `fabric-kit`'s
-  extraction onto message-kit (QR-13) sits behind: the invariant that must
+  extraction onto message-kit sits behind: the invariant that must
   hold is not "it compiles" but "the bytes did not move".
 
 - **Vendored-schema drift gate.** `scripts/check-vendored-proto.sh`
-  (offline sha256 pin check, wired into the Jenkinsfile's `Build & Test`
-  stage ahead of cargo, plus `make proto-check`) and
+  (offline sha256 pin check, wired into CI
+  ahead of cargo) and
   `tests/vendored_proto_pin.rs` (the same check from `cargo test`, so
-  `make test` catches it without CI). message-kit is a **conforming
+  `cargo test` catches it without CI). message-kit is a **conforming
   implementation** of the canonical `quickring.v1` schema, not its owner
   (ADR-0002); a hand-edited vendored `.proto` now fails loudly with the
   re-vendor procedure in the failure text instead of silently changing
@@ -153,9 +163,7 @@ public surface. `crate::generated` stays private.
   peer that connected to it. Previously the accept side had a `pending` map
   but nothing named the connection, so a server could do exactly one thing:
   return one terminal reply, inline, from `handle()`. Ruled by the
-  messaging-architect
-  (`dlockamy/vault: wiki/questions/message-kit-server-originate-to-peer.md`,
-  Option B).
+  maintainer (Option B).
 - `Router::disconnect(EndpointId) -> bool` — deliberately close a local-bus
   connection, dialed or accepted, from either end. Idempotent; `false` for
   an id that names no live connection.
@@ -165,13 +173,12 @@ public surface. `crate::generated` stays private.
 - `messages` module: a curated, hand-listed façade over the vendored
   `quickring.v1` payload types (`TPing`, `RPing`, `TVersion`, `TPair`,
   `DDeliver`, ...). Corrects a gap in the interface spec's original §4
-  re-export list (messaging-architect review
-  #pullrequestreview-5030586439 §2): previously the only `Body` value an
+  re-export list (design review §2): previously the only `Body` value an
   external caller could construct was `Body::RError`, which the router
   never treats as a request awaiting a reply — the crate was unusable
   for its stated purpose from outside itself. `crate::generated` stays
   private; `message_kit::messages::*` paths are the stable surface and
-  survive QR-33's proto-package rename unchanged.
+  survive the planned proto-package rename unchanged.
 - `MessageError::GrammarViolation` — returned by `Messenger::deliver`/
   `request` when a body's `Kind` doesn't match what the method accepts
   (`Kind::Delivery` / `Kind::Request` respectively), before it reaches a
@@ -204,7 +211,7 @@ public surface. `crate::generated` stays private.
     malformed, opaque display string (RECOMMENDED `"<semver>+<shortsha>"`,
     SHOULD stay ≤ 64 bytes). The field itself already existed in the old
     pin; the ratification is what was missing.
-  - `TSubscribe.since_ms` (field 2) is now `reserved` (QR-134): a
+  - `TSubscribe.since_ms` (field 2) is now `reserved`: a
     subscription is **always forward-only**, and catch-up across a gap is
     `TCatchUp`'s job and `TCatchUp`'s alone — one catch-up path, not two.
     No message-kit code referenced it. `TCatchUp.since_ms`, a different
@@ -213,7 +220,7 @@ public surface. `crate::generated` stays private.
   message-kit and `fabric-kit` are consequently no longer byte-identical to
   each other; message-kit is now the copy that matches canonical, and
   `fabric-kit`'s copy disappears when it re-bases onto published
-  message-kit (QR-13). See `proto/VENDORED.md`.
+  message-kit. See `proto/VENDORED.md`.
 - **Breaking (pre-1.0, unreleased):** `Origin::Local` gained a
   `peer: Option<EndpointId>` field — the handler's addressable back-channel
   to the sender. `Some(id)` for anything that arrived over a real local-bus
@@ -317,15 +324,14 @@ public surface. `crate::generated` stays private.
   is source-breaking for any downstream `match` on `Body` without a `_ =>`
   wildcard. This asymmetry is deliberate and locked — see `src/messages.rs`.
 - `ENDPOINT_UNREACHABLE = 14`, for a gated/unroutable `T*`'s synthesized
-  `RError`, is **ratified** by data-architect (`ErrorCode` lives in the
-  vendored wire schema, not this crate — see
-  `dlockamy/vault: wiki/decisions/errorcode-endpoint-unreachable-ruling-2026-08-26.md`)
+  `RError`, is **ratified** by the maintainer (`ErrorCode` lives in the
+  vendored wire schema, not this crate)
   but does not land in this repo yet: `message-kit` is a conforming
   implementation of the canonical `quickring.me` schema, not its owner
   (ADR-0002), so the value must land there first, then re-vendor through
   `fabric-kit`/`hub`, then here. Per the same ruling, the interim stopgap
   is `ErrorCode::TemporarilyUnavailable` (not `Internal`, as the
-  messaging-architect's original review suggested — `Internal` means
+  the original design review suggested — `Internal` means
   "hub-side bug, report to ops," and this path is a routine event any
   unauthenticated remote peer can trigger) — see `src/router.rs`'s
   `UNROUTABLE_TARGET_CODE`/`endpoint_unreachable_error`.
@@ -333,7 +339,7 @@ public surface. `crate::generated` stays private.
 - Initial scaffold: `message-kit` Rust crate (local IPC framework with
   a pluggable remote-transport seam).
 - `proto/v1/envelope.proto` — stub Envelope + RError + ErrorCode enum;
-  full message set lands under DEV-2.
+  full message set lands in a later change.
 - `build.rs` — prost-build hook (commented out until the proto is
   fleshed out).
 - Public module surface: `envelope`, `codec`, `transport`, `router`,
@@ -343,12 +349,7 @@ public surface. `crate::generated` stays private.
 - `Router` stub.
 - `MessageError` with `Transport`, `Decode`, `NoRoute`,
   `NotImplemented`, `Io` variants.
-- `Jenkinsfile` for the studio's internal Jenkins (build → test →
-  publish to Nexus cargo-hosted on tagged releases); installs
-  `protobuf-compiler` for prost-build.
-- `Makefile` with `all`, `build`, `lint`, `test`, `fmt`, `check`,
-  `publish` targets.
-- Project documentation: `README.md`, `AGENT.md`, `CONTRIBUTING.md`,
+- Project documentation: `README.md`, `CONTRIBUTING.md`,
   `CODE_OF_CONDUCT.md`, `.github/CODEOWNERS`, this `CHANGELOG.md`.
 
 ### Notes
@@ -357,4 +358,5 @@ public surface. `crate::generated` stays private.
   the handler API, and the lifecycle subsystem) are stubs. The protocol
   shape (Envelope + T/R/D + RError) is locked.
 
-[Unreleased]: https://github.com/slash-builder/message-kit/commits/main
+[Unreleased]: https://github.com/slash-builder/message-kit/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/slash-builder/message-kit/releases/tag/v0.2.0

@@ -4,7 +4,7 @@
 vendored copy** of the canonical Hearth / Quickring wire schema. It is
 **not** edited in this repo.
 
-Per ADR-0002 (`quickring/fabric-kit/docs/adr/0002-quickring-as-self-contained-open-standard.md`),
+Per ADR-0002 (Quickring as a self-contained open standard),
 the protocol is a self-contained open standard: no implementation owns the
 schema, every implementation vendors a pinned copy and generates its own
 bindings. message-kit implements the **base layer** (Envelope, tag
@@ -20,7 +20,7 @@ one file; nothing here reduces, renumbers, or extends the oneof.
 > never landed, and cutting from a stale base silently took field 5 for
 > `optional bool no_retain` while canonical had already assigned it
 > `RetentionClass retention_class`. Both sides decoded without error and
-> **inverted** for values 2 and 3 — see CLUS-87. A branch ref can be rebased,
+> **inverted** for values 2 and 3 — see the 2026-09-20 entry below. A branch ref can be rebased,
 > force-pushed, or abandoned; all three are silent. A SHA cannot.
 
 ## Provenance — current pin
@@ -31,7 +31,7 @@ one file; nothing here reduces, renumbers, or extends the oneof.
 | **Canonical path** | `proto/quickring/v1/quickring.proto` |
 | **Canonical commit** | `037a81b852e4b1cd90f5c2b295847f66ae8e92f9` (merged `main`) |
 | **File SHA-256** | `3823559f39fbe8ea913b47ded15ed077c1deb58ea7c00c43e830d082c3ace5b8` |
-| **Vendored** | 2026-09-20 (CLUS-87, PR #16) |
+| **Vendored** | 2026-09-20 (re-vendor) |
 | **Companion prose spec** | `slash-builder/hearth` `docs/protocol.md` (fabric semantics), `docs/messagekit-protocol.md` in this repo (base semantics) |
 
 The hash is recorded machine-readably in
@@ -49,9 +49,9 @@ The hash is recorded machine-readably in
 > ADR-0002's own text and `fabric-kit`'s `proto/VENDORED.md`.
 
 **Package name.** Still `quickring.v1`, deliberately not renamed to a
-Hearth name. Per the interface spec §5 (QR-33) the package name and the
+Hearth name. Per the interface spec §5 the package name and the
 generated Rust module path are source-only (not on the wire), but the
-rename is a **coordinated wire break** sequenced by the messaging-architect
+rename is a **coordinated wire break** sequenced by the maintainer
 alongside the `WIRE_PROTOCOL` string and the WebSocket subprotocol id — not
 something this repo does unilaterally, and explicitly **not** folded into
 the kit-extraction push (see the 2026-08-28 extraction-plan ruling).
@@ -64,7 +64,7 @@ with `TPublish.retention_key` for last-value slots. Alongside it: the
 `DDeliver.retained` flag (a retained last-value delivery at subscribe) and the
 typed `ErrorDetails` arm for error payloads. Canonical assigned field 5 to
 `retention_class`; an earlier vendored copy briefly carried an unmerged
-`optional bool no_retain` there instead (CLUS-87, PR #16), which decoded
+`optional bool no_retain` there instead (re-vendor), which decoded
 without error but inverted for values 2 and 3. **There is no `no_retain`
 field in canonical.** Schema-only for message-kit: the base layer holds no
 catch-up/retention behavior, and no golden byte moved.
@@ -76,14 +76,14 @@ copy) was two canonical commits behind. The re-vendor brings in:
 
 1. **`RVersion.server_version` (field 4) — the ratified text.** The field
    number and shape were already present; what was missing was the
-   messaging-architect's ratification, which is carried in the comment and
+   the maintainer's ratification, which is carried in the comment and
    is normative: `server_version` is **diagnostic only**. It MUST NOT drive
    protocol behavior; only `version` (field 1) governs negotiation. It is
    unauthenticated — not covered by any signed data — so no trust decision
    may be taken from it. Empty renders as "unknown", never as malformed.
    Opaque display string, RECOMMENDED `"<semver>+<shortsha>"`, SHOULD stay
    ≤ 64 bytes. (Canonical `quickring.me@c043871`, PR #13.)
-2. **`TSubscribe.since_ms` (field 2) is now `reserved` (QR-134).** A
+2. **`TSubscribe.since_ms` (field 2) is now `reserved`.** A
    subscription is **always forward-only**; catch-up across a gap is
    `TCatchUp`'s job and `TCatchUp`'s alone — one catch-up path, not two.
    The field number and name are reserved so protoc enforces it. No
@@ -100,7 +100,7 @@ re-vendor is not a wire break. The golden-vector suite proves it.
 copy. message-kit and fabric-kit are therefore **no longer byte-identical
 to each other**, and that is *correct*: message-kit is now the one that
 matches canonical. fabric-kit's copy disappears entirely when it re-bases
-onto published message-kit (QR-13, the gated fabric-kit extraction), so the
+onto published message-kit (the planned fabric-kit extraction), so the
 resolution is "fabric-kit stops vendoring", not "message-kit reverts".
 `fabric-kit`'s one use of the retired field is `src/client.rs`'s
 `since_ms: None` on `TSubscribe`, which is a one-line deletion at re-base
@@ -111,11 +111,11 @@ time.
 Two mechanisms, deliberately:
 
 - **`scripts/check-vendored-proto.sh`** — offline sha256 pin check. Wired
-  into the Jenkinsfile's `Build & Test` stage *before* cargo runs, so a
+  into CI *before* cargo runs, so a
   hand-edited vendored schema fails CI immediately with an explanation
   rather than silently changing generated types.
 - **`tests/vendored_proto_pin.rs`** — the same check from `cargo test`, so
-  `make test` catches it locally without depending on CI, and so the pin
+  `cargo test` catches it locally without depending on CI, and so the pin
   travels with the test suite.
 
 `scripts/check-vendored-proto.sh --remote` additionally fetches canonical
@@ -138,5 +138,5 @@ cargo test                                      # golden vectors MUST still pass
 
 Then update this file's provenance table, add a CHANGELOG entry, and — if
 any golden byte moved — stop: **that is a wire change**, and it needs the
-messaging-architect's ruling and a coordinated bump, not a re-vendor
+the maintainer's ruling and a coordinated bump, not a re-vendor
 commit.

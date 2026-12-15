@@ -11,7 +11,7 @@
 #      comes back here as a re-vendor. Checked ALWAYS, offline, by
 #      comparing the file against the recorded sha256 pin. This is the
 #      check CI runs, and it is also enforced from `cargo test`
-#      (tests/vendored_proto_pin.rs) so a local `make test` catches it too.
+#      (tests/vendored_proto_pin.rs) so a local `cargo test` catches it too.
 #
 #   2. UPSTREAM DRIFT — the canonical schema moved ahead of our pin. That
 #      is NOT a build failure on a PR (a pinned vendor is the point; picking
@@ -82,7 +82,7 @@ match a locally-modified .proto.
     up, then update BOTH $PIN and proto/VENDORED.md's provenance block,
     add a CHANGELOG entry, and re-run the golden-vector suite
     (tests/golden_vectors.rs) — a schema bump that changes any golden
-    byte is a WIRE CHANGE and needs the messaging-architect's ruling.
+    byte is a WIRE CHANGE and needs the maintainer's ruling.
 EOF
   exit 1
 fi

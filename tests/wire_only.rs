@@ -1,4 +1,4 @@
-//! CLUS-163: the wire layer is usable on its own.
+//! The wire layer is usable on its own.
 //!
 //! This file deliberately imports nothing that needs the `runtime` feature, so
 //! it compiles and runs under BOTH `cargo test` and

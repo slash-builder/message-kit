@@ -1,145 +1,105 @@
-# Messaging Kit
+# message-kit
 
-> Local IPC framework with a pluggable remote-transport seam.
-> `SOCK_SEQPACKET` router, T/R/D message grammar, protobuf envelope.
-
+[![ci](https://github.com/slash-builder/message-kit/actions/workflows/ci.yml/badge.svg)](https://github.com/slash-builder/message-kit/actions/workflows/ci.yml)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-![Status: pre-release](https://img.shields.io/badge/status-pre--release-orange.svg)
 
-Messaging Kit (codename **messagekit**) is an opinionated Rust
-framework for inter-process messaging on Linux. It defines a single
-protobuf envelope shared between every service on the box, a
-request / response / async-delivery grammar (T/R/D + RError), a router
-with correlation, and a `RemoteTransport` trait that lets an external
-process (a household-fabric daemon, a sidecar, anything) carry
-messages off-box without forcing each service to learn about
-networking.
+Message Kit is a Rust library for inter-process messaging. It defines one protobuf message envelope, a
+request / response / async-delivery grammar (`T*` / `R*` / `D*`, plus `RError`), a router that correlates replies to
+requests, a local bus over `AF_UNIX` sockets, and a `RemoteTransport` trait that lets a separate component carry
+messages off the machine without each service learning about networking.
 
-The shape is influenced by BeOS's `BMessage` / `BMessenger` discipline
-and Plan 9's 9P — one envelope, every participant, one router.
+It is published on crates.io as **`slashbuilder-message-kit`**. The library name is `message_kit`, so the code says
+`use message_kit::...`.
 
-## Status
+**Status: pre-1.0, alpha.** The v0.1 public surface is frozen (see [CHANGELOG.md](CHANGELOG.md), "Frozen"), and it has a
+conformance suite of golden wire vectors. Expect breaking changes between 0.x minor versions, each called out in the
+changelog.
 
-Pre-1.0. Envelope proto stub and module surface in place; concrete
-transports, the router, the handler API, and the lifecycle subsystem
-are stubs. The protocol shape is locked.
+## What it is, and what it is not
+
+**In scope.** The envelope and its T/R/D grammar; encode and decode with a size limit; a router with handler
+registration, tag correlation and a capability gate for off-machine delivery; death notification; a local bus over
+`AF_UNIX` sockets; the `RemoteTransport` trait (the seam only).
+
+**Out of scope.** Any remote transport implementation (the crate ships the seam, not a network stack); the
+application messages built on top of the envelope (each service brings its own); topic grammar, catch-up, presence and
+pairing semantics (these belong to the fabric protocol, [`slash-builder/hearth`](https://github.com/slash-builder/hearth)).
+
+The wire schema is **not owned by this crate**. It vendors a pinned copy of the `quickring.v1` schema from
+`slash-builder/hearth` (see [proto/VENDORED.md](proto/VENDORED.md)). The protocol package name is still `quickring.v1`
+and the wire token (`message_kit::WIRE_PROTOCOL`) is `"quickring.v1"`; renaming either later is a coordinated, breaking
+wire change.
 
 ## Quick start
 
 ```toml
 [dependencies]
-message-kit = "0.1"
-prost       = "0.13"
-tokio       = { version = "1", features = ["full"] }
+slashbuilder-message-kit = "0.2"
 ```
+
+The wire layer (envelope, codec, `messages`) is always available:
 
 ```rust
-// (illustrative — concrete API lands as DEV-2 and friends close)
+use message_kit::messages::TPing;
+use message_kit::{decode, encode, Body, Envelope, Kind, MAX_ENVELOPE_BYTES};
 
-use message_kit::{Router, MessageError};
-
-let router = Router::new();
-// Register a handler under an address. Reply via the T → R correlation.
-// router.register("/storage/blocks", BlockServer::new()).await?;
-//
-// On another process / box, a sender uses the same envelope:
-// client.send(addr("/storage/blocks"), TGetBlock { hash }).await?;
-```
-
-## Protocol shape
-
-```
-Envelope {
-  tag: u64                  — correlation id for T/R pairs
-  message: oneof {
-    T*       — request  (client → server)
-    R*       — response (server → client; same `tag`)
-    D*       — async delivery (server → client; no T pair)
-    RError   — error response
-  }
+fn main() -> Result<(), message_kit::MessageError> {
+    // A request carries a non-zero tag; the reply carries the same tag.
+    let request = Envelope {
+        tag: 7,
+        body: Some(Body::TPing(TPing { client_time_ms: 1 })),
+    };
+    let bytes = encode(&request)?;
+    let back = decode(&bytes, MAX_ENVELOPE_BYTES)?;
+    assert_eq!(back.tag, 7);
+    assert!(matches!(back.body, Some(Body::TPing(_))));
+    let _ = Kind::Request;
+    Ok(())
 }
 ```
 
-The wire format is **protobuf** (`prost`). The same envelope flows
-through local IPC (`AF_UNIX SOCK_SEQPACKET`) and remote transport —
-only the *transport* changes at the box boundary. Remote delivery is a
-privileged participant on the bus, not a parallel path.
+The local bus (`Router`, `Messenger`, `Handler`) is behind the default-on `runtime` feature. For a client that only
+speaks the wire, turn it off and the dependency tree is `prost`, `bytes` and `thiserror` only:
 
-## Architecture
-
-```
-┌─────────────────────┐     ┌─────────────────────┐
-│ service A (handler) │     │ service B (handler) │
-└─────────┬───────────┘     └─────────┬───────────┘
-          │                           │
-       ┌──┴───────────────────────────┴──┐
-       │           Router                │
-       │   (correlation, fanout, caps)   │
-       └──┬───────────────────────────┬──┘
-          │                           │
-   AF_UNIX SOCK_SEQPACKET         RemoteTransport
-   (local processes)              (pluggable, off-box)
-                                  └─ e.g. a fabric daemon
+```toml
+slashbuilder-message-kit = { version = "0.2", default-features = false }
 ```
 
-The `RemoteTransport` trait is the key seam: services don't know how
-their messages get off-box; the router's capability gate decides
-whether an off-box send is allowed.
+A worked round trip over a real local-bus connection is in [`tests/public_api_smoke.rs`](tests/public_api_smoke.rs).
+The base wire contract is in [`docs/messagekit-protocol.md`](docs/messagekit-protocol.md).
 
-## Scope
+## Platforms and Rust version
 
-**In scope.** The Envelope proto + bindings. Local IPC over
-`AF_UNIX SOCK_SEQPACKET`. Router with registration, route table,
-fanout, T/R correlation. `RemoteTransport` provider interface and the
-capability gate. Death-notification + liveness. A messenger / looper /
-handler API for handler authors.
+- **Linux and Android:** the local bus uses `AF_UNIX SOCK_SEQPACKET`.
+- **Other Unix systems (macOS):** the local bus uses a length-prefixed `AF_UNIX SOCK_STREAM` backend; the test suite
+  runs there.
+- **Windows:** the wire layer builds; `Router::register` and `Router::dial_local` return an `Unsupported` error.
+- **Minimum supported Rust version: 1.81**, tested in CI with a dependency set resolved for that version. The newest
+  releases of some dependencies need a newer compiler (for example `tokio` 1.54 needs 1.85), so a project that wants
+  the oldest compiler should resolve its own lockfile with `CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback`.
+- Features: `runtime` (default, the local bus) and `force-stream` (use the `SOCK_STREAM` framing even on Linux).
 
-**Out of scope.** The remote *implementation* (that's a separate
-daemon that satisfies `RemoteTransport`). The application-level
-protocols built on top — every service that uses the framework brings
-its own message types.
-
-## Why this shape?
-
-Three properties drive the design:
-
-1. **One envelope** — every message on the bus has the same wrapper, so
-   any participant can route, log, or replay without per-service decoders.
-2. **Correlation by `tag`** — request / response semantics fall out of
-   the protocol rather than each handler reimplementing them.
-3. **A single seam for off-box** — services stay local-first; remote
-   delivery is a participant on the bus with a privileged
-   capability, not a separate networking stack baked into each
-   service.
+No `protoc` is needed: the schema is compiled in pure Rust by `build.rs`.
 
 ## Building from source
 
-```bash
+```sh
 git clone https://github.com/slash-builder/message-kit.git
 cd message-kit
-make all          # build + lint + test
+cargo test
 ```
-
-Requires Rust 1.74+, `protoc` on `PATH` (`apt-get install protobuf-compiler` on Debian/Ubuntu).
 
 ## Contributing
 
-Contributions welcome under Apache-2.0. Sign your commits with
-`git commit -s` (Developer Certificate of Origin).
-
-The envelope and the T/R/D grammar are the load-bearing contracts —
-proposals that change them should start with an issue.
+Contributions are welcome under Apache-2.0, signed off with `git commit -s` (Developer Certificate of Origin). Read
+[CONTRIBUTING.md](CONTRIBUTING.md) first. The envelope and the T/R/D grammar are the load-bearing contracts; open an
+issue before proposing a change to either. Report a vulnerability privately: [SECURITY.md](SECURITY.md).
 
 ## License
 
-Apache-2.0 — see [LICENSE](LICENSE).
+Apache-2.0. See [LICENSE](LICENSE).
 
 ## About
 
-Part of the **Lockamy Studios Kit ecosystem**, in the OSS-infrastructure
-org at [slash-builder](https://github.com/slash-builder). The
-[Quickring](https://github.com/quickring) fabric's "Current" daemon
-is the canonical remote-transport implementation; on-device DeviceNix
-services participate as local handlers on the bus.
-
-Maintained by [Douglas Lockamy](https://lockamystudios.com).
+Part of the SlashBuilder Kit ecosystem, at [slash-builder](https://github.com/slash-builder). The
+[Quickring](https://github.com/quickring) fabric's daemon is the intended remote-transport implementation.

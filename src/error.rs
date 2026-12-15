@@ -52,9 +52,8 @@ pub enum MessageError {
     /// that doesn't classify as [`crate::envelope::Kind::Delivery`], or
     /// `Messenger::request` was handed a body that
     /// doesn't classify as [`crate::envelope::Kind::Request`]. Added per
-    /// the messaging-architect's review
-    /// (#pullrequestreview-5030586439 §1e) — additive to this enum, the
-    /// architect's own call, made there. Rejected before anything reaches
+    /// the design review (§1e) — additive to this enum, the
+    /// maintainer's own call, made there. Rejected before anything reaches
     /// a socket or the local dispatch mailbox.
     #[error("grammar violation: {0}")]
     GrammarViolation(&'static str),

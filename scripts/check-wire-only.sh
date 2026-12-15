@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# Wire-only dependency gate (CLUS-163, ADR-0007's required follow-up).
+# Wire-only dependency gate .
 #
 # The claim: `message-kit` built with `default-features = false` carries the
 # wire layer (envelope + codec + messages) and NONE of the local-bus runtime,
