@@ -94,7 +94,15 @@ jobs:
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: cargo-semver-checks
-      - run: cargo semver-checks       # compares against the latest version on crates.io; skipped by the tool before the first release
+      - name: cargo semver-checks (skipped until the crate is first published)
+        run: |
+          set -eu
+          # cargo-semver-checks compares against the latest version on crates.io and fails when there is none yet.
+          if curl -fsS -A "ci-semver-check" https://crates.io/api/v1/crates/slashbuilder-message-kit >/dev/null; then
+            cargo semver-checks
+          else
+            echo "slashbuilder-message-kit is not on crates.io yet: nothing to compare against, skipping"
+          fi
 
   hygiene:
     runs-on: ubuntu-24.04
