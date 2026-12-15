@@ -48,7 +48,7 @@ force-stream = []
 [build-dependencies]
 # Pure-Rust protobuf toolchain: no system `protoc` is needed (see build.rs).
 prost-build = "0.13"
-protox = "0.7"
+protox = "0.10"
 
 [dependencies]
 prost = "0.13"
