@@ -8,7 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [0.2.0] - first public release (date set when published)
+## [0.2.0] - 2026-12-15 - first public release
 
 > The crate was developed privately before this release. The entries below
 > are that history, kept as written; nothing before 0.2.0 was published to
