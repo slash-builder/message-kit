@@ -8,6 +8,27 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-23
+
+### Changed
+
+- **The generated code is committed.** The Rust types for the `quickring.v1` schema live in
+  `src/gen/quickring.v1.rs`, and the crate has no build script. `prost-build` and `protox` are no longer
+  build-dependencies, so a project that depends on this crate no longer downloads or compiles them or the crates
+  beneath them: 34 fewer crates for a `default-features = false` consumer and 33 fewer for a default one (on a single
+  host target; 40 and 36 across all targets), and `prettyplease`, which sets `links`, is gone from the graph.
+  The public API, the wire format and every golden vector are unchanged, and `cargo semver-checks` against 0.2.0
+  reports no change.
+- The generated file records, in its header, the sha256 of the schema it was generated from and the generator
+  versions (`prost-build` 0.13.5, `protox` 0.7.2). Its body is byte-identical to what the build script produced.
+
+### Added
+
+- `tools/regen-proto.sh` regenerates `src/gen/quickring.v1.rs` with a pinned generator (`tools/regen-proto`, an
+  unpublished crate with its own `Cargo.lock`). It refuses a schema that does not match its pin.
+- A `generated-code` CI job runs the script and fails on any difference, and `tests/generated_code_pin.rs` checks the
+  generated file's header against the schema pin from `cargo test`.
+
 ## [0.2.0] - 2026-12-15 - first public release
 
 > The crate was developed privately before this release. The entries below
@@ -358,5 +379,6 @@ public surface. `crate::generated` stays private.
   the handler API, and the lifecycle subsystem) are stubs. The protocol
   shape (Envelope + T/R/D + RError) is locked.
 
-[Unreleased]: https://github.com/slash-builder/message-kit/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/slash-builder/message-kit/commits/main
+[0.2.1]: https://crates.io/crates/slashbuilder-message-kit/0.2.1
 [0.2.0]: https://github.com/slash-builder/message-kit/releases/tag/v0.2.0
