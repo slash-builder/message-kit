@@ -1,0 +1,25 @@
+# Differential test: this repository's `slashbuilder-message-kit` against the published 0.2.0, side by side.
+#
+# This is a test harness of the repository, not part of the published crate: it is not a workspace member of the
+# library, `slashbuilder-message-kit`'s `include` list does not ship it, and its dependencies (including the old
+# release and its protobuf toolchain) never reach the library's `Cargo.lock` or its `cargo deny` graph.
+# Run it with `cargo test --locked --manifest-path tools/wire-diff/Cargo.toml`.
+[package]
+name = "wire-diff"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# An empty workspace table keeps Cargo from treating this directory as part of the library's package.
+[workspace]
+
+[dev-dependencies]
+# The code under test: this checkout. Only the wire layer is compared, so no runtime feature is needed.
+message_kit_new = { package = "slashbuilder-message-kit", path = "../..", default-features = false }
+# The baseline: the exact release that was published before generated code was committed.
+message_kit_old = { package = "slashbuilder-message-kit", version = "=0.2.0", default-features = false }
+# Random messages are produced from the schema itself (every message, field, enum and oneof), not from a hand-written
+# list, so a message that is added to the schema is covered without touching this crate.
+protox = "=0.7.2"
+prost-reflect = "0.14"
+prost = "0.13"
