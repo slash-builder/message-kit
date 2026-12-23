@@ -6,3 +6,8 @@ updates:
   - package-ecosystem: cargo
     directory: /
     schedule: { interval: weekly }
+  # The generator pins prost-build and protox exactly. A bump pull request only edits the generator's lockfile, so it
+  # fails the `generated-code` job until someone runs tools/regen-proto.sh and commits the regenerated `src/gen/`.
+  - package-ecosystem: cargo
+    directory: /tools/regen-proto
+    schedule: { interval: weekly }

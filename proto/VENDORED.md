@@ -122,6 +122,17 @@ Two mechanisms, deliberately:
 `main` and reports whether the pin is behind, printing the diff. Being
 behind is **not** a failure — a pinned vendor is the point.
 
+## Generated code
+
+The Rust types for this schema are **committed** at `src/gen/quickring.v1.rs`;
+building the crate generates nothing. `tools/regen-proto.sh` is the only thing
+that writes that file. It refuses a schema that does not match its pin, runs
+`tools/regen-proto` (`prost-build` and `protox`, pinned exactly in
+`tools/regen-proto/Cargo.toml` and locked in its `Cargo.lock`), and records the
+schema's sha256 and the generator versions in the file's header.
+`tests/generated_code_pin.rs` checks that header against the pin, and CI
+regenerates the file and fails on any difference.
+
 ## Refreshing the copy
 
 ```sh
@@ -132,7 +143,7 @@ curl -fsSL https://raw.githubusercontent.com/slash-builder/hearth/main/proto/qui
 sha256sum proto/quickring/v1/quickring.proto \
   | sed 's# .*# proto/quickring/v1/quickring.proto#' \
   > proto/quickring/v1/quickring.proto.sha256
-cargo build                                     # regenerate via protox + prost-build
+tools/regen-proto.sh                            # rewrite src/gen/quickring.v1.rs (protox + prost-build, pinned)
 cargo test                                      # golden vectors MUST still pass
 ```
 
