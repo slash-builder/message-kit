@@ -1,10 +1,12 @@
 //! Generated `quickring.v1` protobuf types.
 //!
-//! Generated at build time by `build.rs` (`protox` + `prost-build`) from the
-//! **vendored canonical schema** `proto/quickring/v1/quickring.proto` — a
-//! byte-identical pinned copy of the schema `quickring/fabric-kit` ships
-//! (see `proto/VENDORED.md`). Do not edit the generated code, and do not
-//! edit the vendored `.proto` here.
+//! The code in `src/gen/quickring.v1.rs` is generated from the **vendored
+//! canonical schema** `proto/quickring/v1/quickring.proto` by
+//! `tools/regen-proto.sh` (`protox` + `prost-build`, pinned in
+//! `tools/regen-proto/`) and committed, so building this crate runs no code
+//! generation and depends on no protobuf toolchain. The file's header records
+//! the schema's sha256 and the generator versions (see `proto/VENDORED.md`).
+//! Do not edit the generated code, and do not edit the vendored `.proto` here.
 //!
 //! This module is deliberately **private to the crate**. The public surface
 //! is the hand-curated re-export list in `src/envelope.rs` / `src/lib.rs`
@@ -34,5 +36,5 @@ pub(crate) mod v1 {
         dead_code,
         rustdoc::invalid_html_tags
     )]
-    include!(concat!(env!("OUT_DIR"), "/quickring.v1.rs"));
+    include!("gen/quickring.v1.rs");
 }

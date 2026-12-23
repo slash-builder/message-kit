@@ -11,11 +11,10 @@ license = "Apache-2.0"
 readme = "README.md"
 keywords = ["messaging", "ipc", "protobuf", "afunix", "kit"]
 categories = ["network-programming", "asynchronous"]
-# An allow-list, not an exclude: nothing but the library, its build script, the vendored schema, the docs and the
-# licence can ship by accident.
+# An allow-list, not an exclude: nothing but the library, the vendored schema, the docs and the licence can ship by
+# accident. The generator (`tools/`) is deliberately not listed: it never ships, and nothing it needs is a dependency.
 include = [
     "/src/",
-    "/build.rs",
     "/proto/",
     "/docs/",
     "/README.md",
@@ -44,11 +43,6 @@ runtime = ["dep:tokio", "dep:async-trait", "dep:libc", "dep:tokio-seqpacket", "d
 # Force the 4-byte BE length-prefixed AF_UNIX SOCK_STREAM local-bus backend even on Linux/Android (where AF_UNIX
 # SOCK_SEQPACKET is otherwise selected by default). Purely selects the local-bus framing backend; adds no dependencies.
 force-stream = []
-
-[build-dependencies]
-# Pure-Rust protobuf toolchain: no system `protoc` is needed (see build.rs).
-prost-build = "0.13"
-protox = "0.7"
 
 [dependencies]
 prost = "0.13"
