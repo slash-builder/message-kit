@@ -9,3 +9,7 @@ tests/golden/*.bin binary
 # would break the pin on a checkout with different core.autocrlf settings.
 proto/quickring/v1/quickring.proto -text
 proto/quickring/v1/quickring.proto.sha256 -text
+
+# The generated types are committed (tools/regen-proto.sh) and CI regenerates them and fails on a diff, so they are
+# byte-exact like the schema: no EOL normalization, and collapsed in review diffs.
+src/gen/*.rs -text linguist-generated=true

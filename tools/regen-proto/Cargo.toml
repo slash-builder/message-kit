@@ -1,0 +1,17 @@
+# The generator for `src/gen/quickring.v1.rs`. It is a build TOOL of this repository, not part of the published
+# crate: it is not a workspace member, `slashbuilder-message-kit`'s `include` list does not ship it, and nothing in
+# the library's dependency tree refers to it. Run it through `tools/regen-proto.sh`, never by hand.
+[package]
+name = "regen-proto"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# An empty workspace table keeps Cargo from treating this directory as part of the library's package.
+[workspace]
+
+[dependencies]
+# Exact pins. The generated code is a function of these two versions and the schema, so they move only on purpose,
+# in the same commit that regenerates `src/gen/`. `Cargo.lock` here is committed and the script runs `--locked`.
+prost-build = "=0.13.5"
+protox = "=0.7.2"
