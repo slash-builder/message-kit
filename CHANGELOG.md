@@ -28,6 +28,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   unpublished crate with its own `Cargo.lock`). It refuses a schema that does not match its pin.
 - A `generated-code` CI job runs the script and fails on any difference, and `tests/generated_code_pin.rs` checks the
   generated file's header against the schema pin from `cargo test`.
+- `tools/wire-diff`, an unpublished crate that depends on this crate and on the published 0.2.0 side by side and
+  checks that both encode and decode the same randomly generated messages identically.
 
 ## [0.2.0] - 2026-12-15 - first public release
 
