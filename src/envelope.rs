@@ -1,7 +1,7 @@
 //! `Envelope` / `Body` re-exports and the hand-written T/R/D classifier.
 //!
 //! The wire types (`Envelope`, `Body`, `RError`, `ErrorCode`) are generated
-//! by `build.rs` from the vendored `quickring.v1` schema (see
+//! (and committed) from the vendored `quickring.v1` schema (see
 //! `src/generated.rs` and `proto/VENDORED.md`). proto3 cannot express which
 //! oneof arm is a request, a response, a delivery, or the terminal error
 //! alternative, so that grammar — interface spec §1's T/R/D classifier — is

@@ -37,9 +37,10 @@ cargo clippy --all-targets --all-features -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features
 sh scripts/check-vendored-proto.sh   # the vendored schema matches its pin
 sh scripts/check-wire-only.sh        # the wire-only build pulls in no runtime dependency
+sh tools/regen-proto.sh && git diff --exit-code src/gen   # the committed generated code is current
 ```
 
-Requires Rust 1.81 or newer. No `protoc` and no other system dependency: the schema is compiled in pure Rust. The local bus is exercised by the tests on Linux, Android and other Unix systems (macOS); on Windows only the wire layer is built.
+Requires Rust 1.81 or newer. No `protoc` and no other system dependency: the Rust types for the schema are committed in `src/gen/`, and `tools/regen-proto.sh` regenerates them with a pinned, pure-Rust generator. The local bus is exercised by the tests on Linux, Android and other Unix systems (macOS); on Windows only the wire layer is built.
 
 ## Code style
 
@@ -49,7 +50,7 @@ Requires Rust 1.81 or newer. No `protoc` and no other system dependency: the sch
 
 ## Continuous integration
 
-Every pull request runs formatting, clippy, docs, tests on Linux (x86-64 and arm64), macOS and Windows, the minimum-supported-Rust check, the two repository scripts above, `cargo-deny` (advisories, licences, sources), `cargo-semver-checks`, a hygiene check, and a DCO check.
+Every pull request runs formatting, clippy, docs, tests on Linux (x86-64 and arm64), macOS and Windows, the minimum-supported-Rust check, the repository scripts above (including that regenerating `src/gen/` produces no diff), `cargo-deny` (advisories, licences, sources), `cargo-semver-checks`, a hygiene check, and a DCO check.
 
 ## Pull request process
 
