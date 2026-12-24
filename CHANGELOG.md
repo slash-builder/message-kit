@@ -18,7 +18,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   regenerated with the same pinned generator (`prost-build` 0.13.5, `protox` 0.7.2). Four additions, nothing removed,
   renumbered, retyped or renamed:
   - `RVersion.hello_pop_format` (field 5, `u32`): the format of the device proof-of-possession message a client signs
-    at `THello`. 0 means the server predates the field.
+    at `THello`, selected by the hub. 0 (or absent) is the unlabeled format; 1 is the labeled format.
   - `TCatchUp.after_message_id` (field 4, `Option<String>`): the id half of the `(since_ms, after_message_id)` catch-up
     cursor. Presence is significant: `None` and `Some("")` are different cursors and encode differently.
   - `RCatchUp.cursor_applied` (field 4, `bool`): whether the hub applied `after_message_id`.
