@@ -1,4 +1,4 @@
-# Differential test: this repository's `slashbuilder-message-kit` against the published 0.2.0, side by side.
+# Differential test: this repository's `slashbuilder-message-kit` against the published 0.2.1, side by side.
 #
 # This is a test harness of the repository, not part of the published crate: it is not a workspace member of the
 # library, `slashbuilder-message-kit`'s `include` list does not ship it, and its dependencies (including the old
@@ -16,8 +16,8 @@ publish = false
 [dev-dependencies]
 # The code under test: this checkout. Only the wire layer is compared, so no runtime feature is needed.
 message_kit_new = { package = "slashbuilder-message-kit", path = "../..", default-features = false }
-# The baseline: the exact release that was published before generated code was committed.
-message_kit_old = { package = "slashbuilder-message-kit", version = "=0.2.0", default-features = false }
+# The baseline: the release that shipped the schema before the additions this checkout vendors (hearth 0f01c4d7).
+message_kit_old = { package = "slashbuilder-message-kit", version = "=0.2.1", default-features = false }
 # Random messages are produced from the schema itself (every message, field, enum and oneof), not from a hand-written
 # list, so a message that is added to the schema is covered without touching this crate.
 protox = "=0.7.2"

@@ -93,9 +93,10 @@ jobs:
           if [ -n "$(git status --porcelain -- src tools)" ]; then git status --porcelain -- src tools; echo "regeneration left untracked or modified files"; exit 1; fi
 
   wire-diff:
-    # This checkout and the published 0.2.0 are linked side by side and must encode and decode identically on randomly
-    # generated messages (tools/wire-diff). It lives outside the library's manifest, so the old release and its
-    # protobuf toolchain never enter the library's Cargo.lock or its cargo-deny graph.
+    # This checkout and the published 0.2.1 are linked side by side and must encode and decode identically on randomly
+    # generated messages, apart from the schema additions made since, which the test lists explicitly (tools/wire-diff).
+    # It lives outside the library's manifest, so the old release and its protobuf toolchain never enter the library's
+    # Cargo.lock or its cargo-deny graph.
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
