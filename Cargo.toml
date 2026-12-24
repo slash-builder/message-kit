@@ -1,6 +1,6 @@
 [package]
 name = "slashbuilder-message-kit"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.81"
 description = "Local IPC base for Rust: AF_UNIX SOCK_SEQPACKET router, T/R/D + RError message grammar, and the canonical protobuf message envelope"

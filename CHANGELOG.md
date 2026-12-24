@@ -8,6 +8,47 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.0] - YYYY-MM-DD (placeholder: set the date on merge day)
+
+### Changed
+
+- **The vendored `quickring.v1` schema is re-vendored** from `slash-builder/hearth` commit
+  `0f01c4d7c10c38732f3f8703611d2e3bf4c539db` (sha256 `e9dd29e9cdc91af98c94fd19f7d3c4f1770f6b1ecf212f7929821c75d1d1d647`,
+  previously `3823559f39fbe8ea913b47ded15ed077c1deb58ea7c00c43e830d082c3ace5b8`), and `src/gen/quickring.v1.rs` is
+  regenerated with the same pinned generator (`prost-build` 0.13.5, `protox` 0.7.2). Four additions, nothing removed,
+  renumbered, retyped or renamed:
+  - `RVersion.hello_pop_format` (field 5, `u32`): the format of the device proof-of-possession message a client signs
+    at `THello`. 0 means the server predates the field.
+  - `TCatchUp.after_message_id` (field 4, `Option<String>`): the id half of the `(since_ms, after_message_id)` catch-up
+    cursor. Presence is significant: `None` and `Some("")` are different cursors and encode differently.
+  - `RCatchUp.cursor_applied` (field 4, `bool`): whether the hub applied `after_message_id`.
+  - `ErrorCode::CatchupCursorInvalid` (31, `CATCHUP_CURSOR_INVALID`): `after_message_id` is neither empty nor a canonical
+    ULID.
+  The rest of the schema change is documentation comments. The crate only carries these fields: sessions, catch-up
+  and the proof-of-possession check are the hub's and `fabric-kit`'s, and nothing in this crate acts on them.
+- The documentation examples name `0.3` as the version to depend on.
+
+### Compatibility
+
+- **Wire:** additive. A message with the new fields at their defaults encodes to exactly the bytes 0.2.1 produced
+  (every existing golden vector is unchanged), a message from 0.2.1 decodes with the new fields at their defaults, and
+  a 0.2.1 peer skips the new fields as unknown. `ErrorCode` 31 reaches a 0.2.1 peer as an unrecognised code number in
+  `RError.code`, which is an `i32`.
+- **Rust API: breaking, hence 0.3.0.** `cargo semver-checks` against 0.2.1 requires a new major version
+  (`constructible_struct_adds_field` for the three structs, `enum_variant_added` for `ErrorCode`). To migrate, a
+  struct literal for `RVersion`, `TCatchUp` or `RCatchUp` needs the new field or `..Default::default()`, and an
+  exhaustive `match` on `ErrorCode` needs an arm for `CatchupCursorInvalid` (or a wildcard). Existing variants keep
+  their relative order.
+
+### Added
+
+- `tests/schema_additions.rs`: byte-level tests of the four additions, including that a message with the new fields
+  at their defaults encodes to the 0.2.1 bytes and that 0.2.1 bytes decode with the defaults.
+- New golden vectors: `r_version_hello_pop_format`, `t_catchup_after_message_id`, `t_catchup_after_message_id_empty`,
+  `r_catchup_cursor_applied`, `r_error_catchup_cursor_invalid`.
+- `tools/wire-diff` now compares against the published 0.2.1, accounting for the four additions explicitly, and checks
+  that a 0.2.1 decoder reads a message that carries them as the same message without them.
+
 ## [0.2.1] - 2026-12-23
 
 ### Changed
@@ -382,5 +423,6 @@ public surface. `crate::generated` stays private.
   shape (Envelope + T/R/D + RError) is locked.
 
 [Unreleased]: https://github.com/slash-builder/message-kit/commits/main
+[0.3.0]: https://crates.io/crates/slashbuilder-message-kit/0.3.0
 [0.2.1]: https://crates.io/crates/slashbuilder-message-kit/0.2.1
 [0.2.0]: https://github.com/slash-builder/message-kit/releases/tag/v0.2.0

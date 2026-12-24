@@ -34,7 +34,7 @@ wire change.
 
 ```toml
 [dependencies]
-slashbuilder-message-kit = "0.2"
+slashbuilder-message-kit = "0.3"
 ```
 
 The wire layer (envelope, codec, `messages`) is always available:
@@ -62,7 +62,7 @@ The local bus (`Router`, `Messenger`, `Handler`) is behind the default-on `runti
 speaks the wire, turn it off and the dependency tree is `prost`, `bytes` and `thiserror` only:
 
 ```toml
-slashbuilder-message-kit = { version = "0.2", default-features = false }
+slashbuilder-message-kit = { version = "0.3", default-features = false }
 ```
 
 A worked round trip over a real local-bus connection is in [`tests/public_api_smoke.rs`](tests/public_api_smoke.rs).

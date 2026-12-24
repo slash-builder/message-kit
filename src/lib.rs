@@ -45,7 +45,7 @@
 //!
 //! The wire layer (envelope types, codec, `messages`, `MessageError`,
 //! `WIRE_PROTOCOL`) is always available. A client that only needs the wire
-//! uses `slashbuilder-message-kit = { version = "0.2", default-features = false }` and
+//! uses `slashbuilder-message-kit = { version = "0.3", default-features = false }` and
 //! pulls in none of the local-bus runtime (see `fabric-kit`).
 //!
 //! # 🔒 The v0.1 frozen surface
