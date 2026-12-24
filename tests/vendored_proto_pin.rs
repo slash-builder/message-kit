@@ -23,12 +23,12 @@ use sha2::{Digest, Sha256};
 ///
 /// Canonical source: `slash-builder/hearth`
 /// `proto/quickring/v1/quickring.proto` @ merged commit
-/// `037a81b852e4b1cd90f5c2b295847f66ae8e92f9` (see `proto/VENDORED.md`).
+/// `0f01c4d7c10c38732f3f8703611d2e3bf4c539db` (see `proto/VENDORED.md`).
 ///
 /// Must equal the hash recorded in
 /// `proto/quickring/v1/quickring.proto.sha256`; the test below asserts
 /// that too, so the two can never disagree.
-const PINNED_SHA256: &str = "3823559f39fbe8ea913b47ded15ed077c1deb58ea7c00c43e830d082c3ace5b8";
+const PINNED_SHA256: &str = "e9dd29e9cdc91af98c94fd19f7d3c4f1770f6b1ecf212f7929821c75d1d1d647";
 
 fn repo_path(rel: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(rel)

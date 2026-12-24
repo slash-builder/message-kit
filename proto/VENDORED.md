@@ -29,9 +29,9 @@ one file; nothing here reduces, renumbers, or extends the oneof.
 |---|---|
 | **Canonical repo** | `slash-builder/hearth` (public) |
 | **Canonical path** | `proto/quickring/v1/quickring.proto` |
-| **Canonical commit** | `037a81b852e4b1cd90f5c2b295847f66ae8e92f9` (merged `main`) |
-| **File SHA-256** | `3823559f39fbe8ea913b47ded15ed077c1deb58ea7c00c43e830d082c3ace5b8` |
-| **Vendored** | 2026-09-20 (re-vendor) |
+| **Canonical commit** | `0f01c4d7c10c38732f3f8703611d2e3bf4c539db` (merged `main`, hearth PR #9) |
+| **File SHA-256** | `e9dd29e9cdc91af98c94fd19f7d3c4f1770f6b1ecf212f7929821c75d1d1d647` |
+| **Vendored** | 2026-12-24 (re-vendor) |
 | **Companion prose spec** | `slash-builder/hearth` `docs/protocol.md` (fabric semantics), `docs/messagekit-protocol.md` in this repo (base semantics) |
 
 The hash is recorded machine-readably in
@@ -56,7 +56,24 @@ alongside the `WIRE_PROTOCOL` string and the WebSocket subprotocol id — not
 something this repo does unilaterally, and explicitly **not** folded into
 the kit-extraction push (see the 2026-08-28 extraction-plan ruling).
 
-## What this pin picked up (re-vendor from `037a81b`)
+## What this pin picked up (re-vendor from `0f01c4d7`)
+
+The previous pin was `037a81b852e4b1cd90f5c2b295847f66ae8e92f9`, file sha256
+`3823559f39fbe8ea913b47ded15ed077c1deb58ea7c00c43e830d082c3ace5b8`. Four additions, nothing removed, renumbered,
+retyped or renamed; everything else in the file's diff is comment text:
+
+| Item | Number | Kind |
+|---|---|---|
+| `RVersion.hello_pop_format` | field 5 | `uint32` |
+| `TCatchUp.after_message_id` | field 4 | `optional string` |
+| `RCatchUp.cursor_applied` | field 4 | `bool` |
+| `ErrorCode.CATCHUP_CURSOR_INVALID` | 31 | enum value |
+
+All four are additive on the wire (a 0.2.1 peer skips the fields as unknown; code 31 is an unrecognised number in
+`RError.code`). In Rust they are source-breaking for struct literals and exhaustive `ErrorCode` matches, so the crate
+version is 0.3.0. Schema-only for message-kit: the base layer implements none of the behaviour the new fields describe.
+
+## What the prior pin picked up (2026-09-20 re-vendor from `037a81b`)
 
 **`TPublish.retention_class` (field 5) is `RetentionClass`** (`UNKNOWN`=0,
 `EPHEMERAL`=1, `LAST_VALUE`=2, `HISTORY`=3; `UNKNOWN` resolves to `HISTORY`),
@@ -138,7 +155,7 @@ regenerates the file and fails on any difference.
 ```sh
 # from the message-kit repo root
 scripts/check-vendored-proto.sh --remote        # see what changed upstream
-curl -fsSL https://raw.githubusercontent.com/slash-builder/hearth/main/proto/quickring/v1/quickring.proto \
+curl -fsSL https://raw.githubusercontent.com/slash-builder/hearth/<merged-commit-sha>/proto/quickring/v1/quickring.proto \
   -o proto/quickring/v1/quickring.proto
 sha256sum proto/quickring/v1/quickring.proto \
   | sed 's# .*# proto/quickring/v1/quickring.proto#' \
