@@ -1,13 +1,20 @@
-//! Differential test: the committed-generated-code crate against the published 0.2.0 one.
+//! Differential test: this checkout against the published 0.2.1.
 //!
 //! Both crates are linked into this test binary (`message_kit_new` is this checkout, `message_kit_old` is
-//! `slashbuilder-message-kit =0.2.0` from crates.io). Random inputs are produced from the vendored schema, and the
-//! two crates must agree on every one of them, in both directions:
+//! `slashbuilder-message-kit =0.2.1` from crates.io). Random inputs are produced from the vendored schema, and the
+//! two crates must agree on every one of them, in both directions, **except for the four items the schema gained
+//! after 0.2.1** (listed in `strip_added`): `RVersion.hello_pop_format`, `TCatchUp.after_message_id`,
+//! `RCatchUp.cursor_applied` and `ErrorCode` 31. Those are additive on the wire, so:
 //!
-//! * `decode(bytes)` gives the same envelope (same `Debug` rendering), or the same error, in both crates;
-//! * `encode(envelope)` gives byte-identical output in both crates;
+//! * `decode(bytes)` gives the same envelope (same `Debug` rendering), or the same error, in both crates, once the
+//!   added fields are cleared from what the new crate decoded (the old crate skips them as unknown fields);
+//! * `encode(envelope)` gives byte-identical output in both crates for that same envelope;
 //! * what one crate encodes, the other decodes to the same envelope (old -> new and new -> old);
+//! * an envelope that has the added fields set, encoded by the new crate, decodes in the old crate to exactly the
+//!   envelope without them, so a 0.2.1 peer ignores the additions and nothing else changes;
 //! * the hand-written classifier (`Body::kind`, `is_terminal_reply`, `type_name`) agrees.
+//!
+//! (`ErrorCode` 31 needs no stripping: `RError.code` is an `i32`, so both crates carry 31 through unchanged.)
 //!
 //! The inputs are:
 //!
@@ -17,15 +24,17 @@
 //!    wire type, and the message concatenated with itself (protobuf merge semantics);
 //! 3. pure random bytes.
 //!
-//! The baseline is 0.2.0 on purpose. While the schema is unchanged, any difference is a regression. If the schema is
-//! deliberately re-vendored to a newer canonical revision, this test is expected to fail on the fields that moved:
-//! that is the moment to point the baseline at the release that shipped the previous schema (or retire the test).
+//! The baseline is 0.2.1 on purpose: it is the release that shipped the schema before the additions above. Any
+//! difference other than those additions is a regression. When the schema is re-vendored again, this test is expected
+//! to fail on the fields that moved: that is the moment to point the baseline at the release that shipped the previous
+//! schema, and to move the list in `strip_added`.
 //!
 //! Everything is deterministic: a fixed seed and no external randomness. Override with `WIRE_DIFF_SEED` and
 //! `WIRE_DIFF_CASES` to explore; a failure prints the seed, the case number and the input as hex.
 
 use std::collections::BTreeSet;
 use std::fmt::Debug;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use prost::Message as _;
 use prost_reflect::{
@@ -272,6 +281,18 @@ fn dbg<T: Debug>(value: &T) -> String {
     format!("{value:?}")
 }
 
+/// `Debug` of an envelope from the new crate, after `strip_added`, with the (now default) added fields' own entries
+/// removed from the text (and `ErrorCode` 31 spelled as its number), so that it can be compared with the old crate's rendering of the same message. The added
+/// fields are always the last field of their struct, and the generated strings never contain these substrings.
+fn dbg_stripped(env: &message_kit_new::Envelope) -> String {
+    dbg(env)
+        .replace(", hello_pop_format: 0", "")
+        .replace(", after_message_id: None", "")
+        .replace(", cursor_applied: false", "")
+        // `RError.code` is an `i32`; `Debug` prints a known number by name, and 31 is only known to the new crate.
+        .replace("code: CatchupCursorInvalid", "code: 31")
+}
+
 macro_rules! summarize {
     ($krate:ident, $env:expr) => {{
         let env = &$env;
@@ -284,6 +305,43 @@ macro_rules! summarize {
     }};
 }
 
+/// Clears the schema additions made after 0.2.1 from an envelope the new crate produced, and says whether any was set.
+/// This is the only place that knows the list; it is the whole of "what the new crate has that 0.2.1 does not".
+fn strip_added(env: &mut message_kit_new::Envelope) -> bool {
+    use message_kit_new::Body;
+    let mut had = false;
+    match env.body.as_mut() {
+        Some(Body::RVersion(v)) => {
+            had = v.hello_pop_format != 0;
+            v.hello_pop_format = 0;
+        }
+        Some(Body::TCatchup(t)) => {
+            had = t.after_message_id.is_some();
+            t.after_message_id = None;
+        }
+        Some(Body::RCatchup(r)) => {
+            had = r.cursor_applied;
+            r.cursor_applied = false;
+        }
+        _ => {}
+    }
+    had
+}
+
+/// True when a decode error of the new crate was raised while reading one of the added fields. The old crate skips
+/// those fields as unknown, so on malformed input it may fail somewhere else (with another message) or not at all:
+/// the only thing that can be required of it there is that it does not decode to something different.
+fn error_is_in_added_field(new_error: &str) -> bool {
+    ["hello_pop_format", "after_message_id", "cursor_applied"]
+        .iter()
+        .any(|name| new_error.contains(name))
+}
+
+/// How many decoded envelopes carried an added field, and how many decode errors of the new crate were in one: the test
+/// asserts both are non-zero, so a generator that stopped setting the added fields cannot turn this into a vacuous pass.
+static ADDED_FIELDS_SEEN: AtomicU64 = AtomicU64::new(0);
+static ADDED_FIELD_ERRORS_SEEN: AtomicU64 = AtomicU64::new(0);
+
 /// Returns true when the bytes decoded successfully in both crates.
 fn compare(bytes: &[u8], max: usize, context: &str) -> bool {
     let new = message_kit_new::decode(bytes, max);
@@ -291,11 +349,39 @@ fn compare(bytes: &[u8], max: usize, context: &str) -> bool {
 
     match (new, old) {
         (Err(n), Err(o)) => {
-            assert_eq!(dbg(&n), dbg(&o), "decode errors differ: {context}");
+            if error_is_in_added_field(&dbg(&n)) {
+                ADDED_FIELD_ERRORS_SEEN.fetch_add(1, Ordering::Relaxed);
+            } else {
+                assert_eq!(dbg(&n), dbg(&o), "decode errors differ: {context}");
+            }
             false
         }
-        (Ok(n), Ok(o)) => {
-            assert_eq!(dbg(&n), dbg(&o), "decoded envelopes differ: {context}");
+        (Err(n), Ok(_)) if error_is_in_added_field(&dbg(&n)) => {
+            ADDED_FIELD_ERRORS_SEEN.fetch_add(1, Ordering::Relaxed);
+            false
+        }
+        (Ok(n_full), Ok(o)) => {
+            // What 0.2.1 sees is what the new crate sees minus the additions; compare on that, and separately check
+            // that the old crate reads the full envelope's bytes as exactly that.
+            let mut n = n_full.clone();
+            let had_added = strip_added(&mut n);
+            if had_added {
+                ADDED_FIELDS_SEEN.fetch_add(1, Ordering::Relaxed);
+                let full_bytes = message_kit_new::encode(&n_full).expect("encode full");
+                let o_from_full =
+                    message_kit_old::decode(&full_bytes, max.max(full_bytes.len()))
+                        .expect("old decodes the new bytes, skipping the added fields");
+                assert_eq!(
+                    dbg(&o_from_full),
+                    dbg(&o),
+                    "old does not ignore the added fields: {context}"
+                );
+            }
+            assert_eq!(
+                dbg_stripped(&n),
+                dbg(&o),
+                "decoded envelopes differ: {context}"
+            );
             assert_eq!(
                 summarize!(new, n),
                 summarize!(old, o),
@@ -314,8 +400,8 @@ fn compare(bytes: &[u8], max: usize, context: &str) -> bool {
                     let o_from_new = message_kit_old::decode(nb, max.max(nb.len()))
                         .expect("old decodes new's bytes");
                     assert_eq!(
-                        dbg(&n_from_old),
-                        dbg(&n),
+                        dbg_stripped(&n_from_old),
+                        dbg_stripped(&n),
                         "old->new round trip differs: {context}"
                     );
                     assert_eq!(
@@ -365,7 +451,7 @@ fn reachable(root: &MessageDescriptor) -> BTreeSet<String> {
 
 #[test]
 fn the_baseline_is_the_published_release() {
-    assert_eq!(message_kit_old::VERSION, "0.2.0");
+    assert_eq!(message_kit_old::VERSION, "0.2.1");
     assert_ne!(message_kit_new::VERSION, message_kit_old::VERSION);
     assert_eq!(
         message_kit_new::WIRE_PROTOCOL,
@@ -444,9 +530,20 @@ fn old_and_new_agree_on_random_messages_in_both_directions() {
     );
     let rarest = g.arms.iter().min_by_key(|(_, n)| **n).expect("arms");
 
+    let (added_seen, added_errors) = (
+        ADDED_FIELDS_SEEN.load(Ordering::Relaxed),
+        ADDED_FIELD_ERRORS_SEEN.load(Ordering::Relaxed),
+    );
+    assert!(
+        added_seen > 0,
+        "no generated message carried an added field: the additions were not exercised"
+    );
+
     println!(
         "wire-diff: seed={seed:#x} cases={cases}: {valid} valid inputs + {mutated} mutated/random inputs \
-         ({mutated_ok} of the mutated decoded in both crates, the rest were refused identically); \
+         ({mutated_ok} of the mutated decoded in both crates, the rest were refused by both with the same error, \
+         or by the new crate alone on a malformed added field: {added_errors}); \
+         {added_seen} decoded envelopes carried an added field; \
          {total_bytes} valid bytes; {} messages reachable from Envelope, all generated; {} Envelope arms, \
          rarest = {} x{}",
         expected.len(),

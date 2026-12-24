@@ -117,6 +117,20 @@ fn corpus() -> Vec<Vector> {
                 hello_challenge: vec![0xde, 0xad, 0xbe, 0xef, 0x00, 0x7f],
                 // Ratified 2026-08-20: diagnostic only, never negotiation.
                 server_version: "0.4.2+9f1c2ab".into(),
+                // Format 0 is not encoded: this vector's bytes are what a hub that predates the field sent.
+                hello_pop_format: 0,
+            }),
+        ),
+        v(
+            "r_version_hello_pop_format",
+            1,
+            Body::RVersion(RVersion {
+                version: WIRE_PROTOCOL.into(),
+                max_envelope_size: MAX_ENVELOPE_BYTES as u32,
+                hello_challenge: vec![0xde, 0xad, 0xbe, 0xef, 0x00, 0x7f],
+                server_version: "0.4.2+9f1c2ab".into(),
+                // Format 1: the same message as `r_version` plus field 5.
+                hello_pop_format: 1,
             }),
         ),
         v(
@@ -246,6 +260,30 @@ fn corpus() -> Vec<Vector> {
                 subscription_id: "sub-01HZY".into(),
                 since_ms: 1_730_000_000_000,
                 limit: 100,
+                // Absent: this vector's bytes are what a client that predates the field sent.
+                after_message_id: None,
+            }),
+        ),
+        v(
+            "t_catchup_after_message_id",
+            9,
+            Body::TCatchup(TCatchUp {
+                subscription_id: "sub-01HZY".into(),
+                since_ms: 1_730_000_000_000,
+                limit: 100,
+                after_message_id: Some("01HZYQ4M8N3K2P7R5T9V1W6X0Z".into()),
+            }),
+        ),
+        v(
+            // Presence is significant (`TCatchUp.after_message_id`): present-and-empty is a different cursor from
+            // absent, and it encodes as the field with a zero length, not as nothing.
+            "t_catchup_after_message_id_empty",
+            9,
+            Body::TCatchup(TCatchUp {
+                subscription_id: "sub-01HZY".into(),
+                since_ms: 1_730_000_000_000,
+                limit: 100,
+                after_message_id: Some(String::new()),
             }),
         ),
         v(
@@ -255,6 +293,18 @@ fn corpus() -> Vec<Vector> {
                 deliveries: vec![delivery("msg-1"), delivery("msg-2")],
                 has_more: true,
                 server_time_ms: 1_730_000_002_000,
+                // False is not encoded: this vector's bytes are what a hub that predates the field sent.
+                cursor_applied: false,
+            }),
+        ),
+        v(
+            "r_catchup_cursor_applied",
+            9,
+            Body::RCatchup(RCatchUp {
+                deliveries: vec![delivery("msg-1"), delivery("msg-2")],
+                has_more: true,
+                server_time_ms: 1_730_000_002_000,
+                cursor_applied: true,
             }),
         ),
         // --- Device pairing: arms 40–41 ----------------------------------
@@ -402,6 +452,15 @@ fn corpus() -> Vec<Vector> {
                 code: ErrorCode::MalformedEnvelope as i32,
                 message: "tag/kind grammar violation".into(),
                 details: vec![0x01, 0x02],
+            }),
+        ),
+        v(
+            "r_error_catchup_cursor_invalid",
+            17,
+            Body::RError(RError {
+                code: ErrorCode::CatchupCursorInvalid as i32,
+                message: "after_message_id is not a canonical ULID".into(),
+                details: Vec::new(),
             }),
         ),
         v(
