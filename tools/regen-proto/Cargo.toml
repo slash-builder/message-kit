@@ -13,5 +13,5 @@ publish = false
 [dependencies]
 # Exact pins. The generated code is a function of these two versions and the schema, so they move only on purpose,
 # in the same commit that regenerates `src/gen/`. `Cargo.lock` here is committed and the script runs `--locked`.
-prost-build = "=0.13.5"
+prost-build = "=0.14.6"
 protox = "=0.7.2"
