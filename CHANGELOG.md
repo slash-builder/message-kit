@@ -8,7 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [0.3.0] - YYYY-MM-DD (placeholder: set the date on merge day)
+## [0.3.0] - 2026-12-24
 
 ### Changed
 
