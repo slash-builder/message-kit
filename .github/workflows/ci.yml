@@ -130,15 +130,12 @@ jobs:
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: cargo-semver-checks
-      - name: cargo semver-checks (skipped until the crate is first published)
-        run: |
-          set -eu
-          # cargo-semver-checks compares against the latest version on crates.io and fails when there is none yet.
-          if curl -fsS -A "ci-semver-check" https://crates.io/api/v1/crates/slashbuilder-message-kit >/dev/null; then
-            cargo semver-checks
-          else
-            echo "slashbuilder-message-kit is not on crates.io yet: nothing to compare against, skipping"
-          fi
+      # Compares against the latest release on crates.io. The crate is published, so there is always a baseline, and
+      # this step has no skip path: if crates.io or the network fails, or cargo-semver-checks cannot find a baseline,
+      # it exits non-zero and the job is red. (It used to probe the registry with curl and skip when that failed,
+      # which turned any registry or network error into a green check.)
+      - name: cargo semver-checks (against the latest published release)
+        run: cargo semver-checks
 
   hygiene:
     runs-on: ubuntu-24.04
