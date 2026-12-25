@@ -8,6 +8,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Removed
+
+- The unused `prost-types` dependency. Nothing in the crate or its generated code references `prost_types` (the schema
+  imports no well-known type), it is not re-exported, and the crate is not a documented way to reach it. Removing it
+  changes nothing observable: the public API and the rendered documentation, the wire format, the test results and the
+  `tools/wire-diff` comparison against 0.2.1 are unchanged, and the packaged file list is identical. The only
+  difference is one fewer crate in a consumer's dependency graph (`prost-types`).
+
 ## [0.3.0] - 2026-12-24
 
 ### Changed
